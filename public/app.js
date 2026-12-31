@@ -393,7 +393,7 @@ function authScreen(mode = 'login') {
   menu.hidden = true;
   const reg = mode === 'register';
   app.innerHTML = `<div class="auth card">
-    <h1>Acervo de camisas</h1>
+    <img class="logo" src="/logo.png" alt="Acervo de Camisas">
     <p class="mut">Catalogue suas camisas, siga colecionadores e negocie no marketplace. Grátis.</p>
     <form id="authf">
       ${reg ? `<label class="full">Nome<input name="name" required autocomplete="name"></label>
@@ -451,7 +451,7 @@ async function acervoScreen() {
   shirts = (await api('/api/shirts')).shirts;
   const tenho = shirts.filter(s => s.status !== 'quero').length;
   app.innerHTML = `
-    <h1>Acervo de camisas</h1>
+    <img class="logo sm" src="/logo.png" alt="Acervo de Camisas">
     <p class="mut">${tenho} camisa${tenho === 1 ? '' : 's'} na sua lista · ${shirts.length - tenho} na lista de desejos</p>
     <p><span class="badge">Plano Gratuito · tudo liberado</span></p>
     <p class="mut">${esc(me.name)}${me.username ? ' · @' + esc(me.username) : ''}${me.favoriteTeam ? ' · torce para o ' + esc(me.favoriteTeam) : ''}</p>
@@ -595,8 +595,9 @@ async function makeCollectionCard() {
   const tenho = list.filter(s => s.status !== 'quero');
   const quero = list.length - tenho.length;
   const picks = [...tenho.filter(s => s.photo), ...tenho.filter(s => !s.photo)].slice(0, 9);
-  const [avatar, ...photos] = await Promise.all([
-    loadCardImage(me.avatar), ...picks.map(s => loadCardImage(s.photo))]);
+  const [avatar, logoSym, ...photos] = await Promise.all([
+    loadCardImage(me.avatar), loadCardImage('/logo-simbolo.png'),
+    ...picks.map(s => loadCardImage(s.photo))]);
   const W = 1080, H = 1350;
   const c = document.createElement('canvas'); c.width = W; c.height = H;
   const x = c.getContext('2d');
@@ -606,9 +607,16 @@ async function makeCollectionCard() {
   x.fillStyle = 'rgba(242,194,48,.16)';
   x.beginPath(); x.arc(W - 60, 40, 260, 0, Math.PI * 2); x.fill();
   x.beginPath(); x.arc(30, H - 30, 220, 0, Math.PI * 2); x.fill();
-  x.textAlign = 'center'; x.fillStyle = '#f2c230';
-  x.font = '800 44px system-ui, sans-serif';
-  x.fillText('ACERVO DE CAMISAS', W / 2, 92);
+  x.textAlign = 'center';
+  if (logoSym) { // símbolo da logo sobre fundo branco arredondado
+    const lh = 96, lw = lh * logoSym.width / logoSym.height;
+    x.fillStyle = '#ffffff';
+    roundRectPath(x, W / 2 - lw / 2 - 22, 18, lw + 44, lh + 20, 24); x.fill();
+    x.drawImage(logoSym, W / 2 - lw / 2, 28, lw, lh);
+  } else {
+    x.fillStyle = '#f2c230'; x.font = '800 44px system-ui, sans-serif';
+    x.fillText('ACERVO DE CAMISAS', W / 2, 92);
+  }
   // avatar ou inicial
   const cx = W / 2, cy = 205, r = 72;
   x.save(); x.beginPath(); x.arc(cx, cy, r, 0, Math.PI * 2); x.clip();
@@ -1117,7 +1125,7 @@ async function perfilScreen() {
 // ---------- início ----------
 function configScreen() {
   menu.hidden = true;
-  app.innerHTML = `<div class="auth card"><h1>Acervo de camisas</h1>
+  app.innerHTML = `<div class="auth card"><img class="logo" src="/logo.png" alt="Acervo de Camisas">
     <p>Falta só conectar o banco gratuito (Supabase) para o site funcionar.</p>
     <ol style="text-align:left;line-height:1.7">
       <li>Crie a conta e o projeto em <b>supabase.com</b></li>

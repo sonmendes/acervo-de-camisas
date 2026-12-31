@@ -1,5 +1,6 @@
-const CACHE = 'acervo-v3';
+const CACHE = 'acervo-v4';
 const ASSETS = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'icon.svg',
+  'logo.png', 'logo-simbolo.png', 'icon-192.png', 'icon-512.png',
   'manifest.webmanifest', 'seed-camisas.json'];
 self.addEventListener('install', e => e.waitUntil(
   caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting())));
