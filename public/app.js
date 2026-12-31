@@ -11,6 +11,34 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
 const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 const money = v => v == null || v === '' ? '' :
   Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+// Decodifica foto da galeria de forma robusta: createImageBitmap, depois
+// Image com object URL, depois FileReader (dataURL). Rejeita se nada ler
+// (ex.: HEIC em navegador sem suporte) para o formulário avisar o usuário.
+const PHOTO_ERR = 'Não consegui ler essa foto. Tente outra ou uma captura de tela dela.';
+function loadImg(src) { return new Promise((ok, bad) => { const img = new Image();
+  img.onload = () => ok(img); img.onerror = bad; img.src = src; }); }
+async function decodePhoto(file) {
+  if (window.createImageBitmap) {
+    try { return await createImageBitmap(file); } catch { /* tenta o próximo */ }
+  }
+  const url = URL.createObjectURL(file);
+  try { return await loadImg(url); }
+  catch { /* tenta FileReader */ }
+  finally { URL.revokeObjectURL(url); }
+  const dataUrl = await new Promise((ok, bad) => { const r = new FileReader();
+    r.onload = () => ok(r.result); r.onerror = bad; r.readAsDataURL(file); });
+  return loadImg(dataUrl);
+}
+// Redimensiona para no máx. 1100px e devolve JPEG 0.88 (dataURL).
+async function photoToDataUrl(file) {
+  const img = await decodePhoto(file);
+  const k = Math.min(1, 1100 / Math.max(img.width, img.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  if (img.close) img.close();
+  return c.toDataURL('image/jpeg', .88);
+}
 // ---------- modo de funcionamento ----------
 // Com public/config.js preenchido: Supabase direto do navegador
 // (site estático na Vercel/Netlify/Cloudflare Pages, grátis).
@@ -586,15 +614,12 @@ function shirtForm(s) {
     if (r) { $('#team').value = r.team; $('#season').value = r.season; $('#type').value = r.type;
       $('#lm').textContent = 'Preenchido pelo link. Confira os acentos e detalhes.'; findUrl(); }
     else $('#lm').textContent = $('#link').value ? 'Não consegui ler esse link. Preencha à mão.' : ''; };
-  const setPhoto = file => { const img = new Image();
-    img.onload = () => { const k = Math.min(1, 1100 / Math.max(img.width, img.height));
-      const c = document.createElement('canvas');
-      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
-      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-      photoData = c.toDataURL('image/jpeg', .88); photoOrig = null;
+  const setPhoto = async file => {
+    try { photoData = await photoToDataUrl(file); photoOrig = null;
       $('#prev').src = photoData; $('#prev').hidden = false;
-      $('#std').hidden = $('#mock').hidden = false; $('#undo').hidden = true; };
-    img.src = URL.createObjectURL(file); };
+      $('#std').hidden = $('#mock').hidden = false; $('#undo').hidden = true;
+      $('#sm').textContent = ''; }
+    catch { $('#sm').textContent = PHOTO_ERR; } };
   $('#photo').onchange = e => e.target.files[0] && setPhoto(e.target.files[0]);
   dlg.onpaste = e => { const f = [...e.clipboardData.files].find(x => x.type.startsWith('image/'));
     if (f) { e.preventDefault(); setPhoto(f); } };
@@ -763,15 +788,10 @@ function listingForm(l, fromShirt) {
       <button type="button" onclick="document.querySelector('#dlg').close()">Cancelar</button></div></form>`;
   dlg.showModal();
   const pf = $('#lphoto');
-  if (pf) pf.onchange = e => { const f = e.target.files[0]; if (!f) return;
-    const img = new Image(); img.onload = () => {
-      const k = Math.min(1, 1100 / Math.max(img.width, img.height));
-      const c = document.createElement('canvas');
-      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
-      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-      adPhoto = c.toDataURL('image/jpeg', .88);
-      $('#lprev').src = adPhoto; $('#lprev').hidden = false; };
-    img.src = URL.createObjectURL(f); };
+  if (pf) pf.onchange = async e => { const f = e.target.files[0]; if (!f) return;
+    try { adPhoto = await photoToDataUrl(f);
+      $('#lprev').src = adPhoto; $('#lprev').hidden = false; $('#lerr').textContent = ''; }
+    catch { $('#lerr').textContent = PHOTO_ERR; } };
   $('#lf').onsubmit = async e => { e.preventDefault();
     const b = { team: $('#lteam').value, season: $('#lseason').value, type: $('#ltype').value,
       size: $('#lsize').value, cond: $('#lcond').value,
@@ -876,14 +896,15 @@ async function perfilScreen() {
     <div class="card"><button class="del" id="logout" style="width:100%">Sair da conta</button></div>
     <p class="mut center"><a href="#" id="terms">Termos de Uso</a> · <a href="#" id="privacy">Privacidade (LGPD)</a></p>`;
   let avatarData;
-  $('#pavatar').onchange = e => { const f = e.target.files[0]; if (!f) return;
-    const img = new Image(); img.onload = () => {
+  $('#pavatar').onchange = async e => { const f = e.target.files[0]; if (!f) return;
+    try { const img = await decodePhoto(f);
       const c = document.createElement('canvas'); c.width = c.height = 400;
       const side = Math.min(img.width, img.height);
       c.getContext('2d').drawImage(img, (img.width - side) / 2, (img.height - side) / 2,
         side, side, 0, 0, 400, 400);
-      avatarData = c.toDataURL('image/jpeg', .88); };
-    img.src = URL.createObjectURL(f); };
+      if (img.close) img.close();
+      avatarData = c.toDataURL('image/jpeg', .88); $('#perr').textContent = ''; }
+    catch { $('#perr').textContent = PHOTO_ERR; } };
   const rm = $('#rmavatar'); if (rm) rm.onclick = async () => {
     me = (await api('/api/me', { method: 'PATCH', body: { avatar: '' } })).user; render(); };
   $('#pf').onsubmit = async e => { e.preventDefault();
