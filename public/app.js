@@ -426,7 +426,6 @@ async function acervoScreen() {
       ? `<div class="grid">${list.map(s => shirtCard(s, `openShirt(${s.id})`)).join('')}</div>`
       : `<div class="empty"><h2>${shirts.length ? 'Nada encontrado' : 'Nenhuma camisa ainda'}</h2>
          <p class="mut">Toque em “Adicionar camisa” para cadastrar.</p>
-         ${sb && !shirts.length ? '<p><button id="starter">Importar as 23 camisas do Anderson</button></p>' : ''}
          </div>`;
     window._shown = list;
   };
