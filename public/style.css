@@ -51,6 +51,6 @@ border-radius:12px;padding:10px 14px;margin:8px 0;width:100%;text-align:left}
 .statgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
 .stat{background:var(--bg);border-radius:10px;padding:12px}.stat b{font-size:1.4rem;display:block}
 @media print{#menu,.bar,button{display:none!important}body{background:#fff}}
-.cardprev{display:block;width:min(100%,420px);margin:10px auto;border-radius:14px}
+.cardprev{display:block;width:min(100%,340px);max-height:62dvh;object-fit:contain;margin:10px auto;border-radius:14px}
 .logo{display:block;width:min(240px,70vw);height:auto;margin:0 auto 8px;background:#fff;border-radius:16px;padding:10px 14px}
 .logo.sm{width:min(190px,55vw);margin:4px 0 6px}

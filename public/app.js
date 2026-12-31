@@ -564,7 +564,7 @@ async function shareDialog() {
     const c = $('#copy'); if (c) c.onclick = () => navigator.clipboard.writeText(r.url);
   };
 }
-// ---------- card compartilhável da coleção (1080x1350) ----------
+// ---------- cards compartilháveis 9:16 (1080x1920, story) ----------
 function loadCardImage(src) {
   return new Promise(resolve => {
     if (!src) return resolve(null);
@@ -590,35 +590,69 @@ function fitText(x, text, maxWidth) {
   while (t.length > 1 && x.measureText(t).width > maxWidth) t = t.slice(0, -1);
   return t === String(text || '') ? t : t.trimEnd() + '…';
 }
+// desenha texto centralizado encolhendo a fonte até caber
+function fitFont(x, text, weight, size, maxWidth) {
+  let s = size;
+  x.font = `${weight} ${s}px system-ui, sans-serif`;
+  while (s > 24 && x.measureText(text).width > maxWidth) {
+    s -= 4; x.font = `${weight} ${s}px system-ui, sans-serif`;
+  }
+  return fitText(x, text, maxWidth);
+}
+const CARD_W = 1080, CARD_H = 1920;
+function cardCanvas() {
+  const c = document.createElement('canvas'); c.width = CARD_W; c.height = CARD_H;
+  const x = c.getContext('2d');
+  const grad = x.createLinearGradient(0, 0, CARD_W, CARD_H);
+  grad.addColorStop(0, '#0b6b43'); grad.addColorStop(1, '#063d27');
+  x.fillStyle = grad; x.fillRect(0, 0, CARD_W, CARD_H);
+  x.fillStyle = 'rgba(242,194,48,.16)';
+  x.beginPath(); x.arc(CARD_W - 60, 40, 280, 0, Math.PI * 2); x.fill();
+  x.beginPath(); x.arc(30, CARD_H - 30, 240, 0, Math.PI * 2); x.fill();
+  x.textAlign = 'center';
+  return [c, x];
+}
+function drawCardLogo(x, logoSym, top) {
+  if (logoSym) { // símbolo da logo sobre fundo branco arredondado
+    const lh = 120, lw = lh * logoSym.width / logoSym.height;
+    x.fillStyle = '#ffffff';
+    roundRectPath(x, CARD_W / 2 - lw / 2 - 26, top, lw + 52, lh + 24, 28); x.fill();
+    x.drawImage(logoSym, CARD_W / 2 - lw / 2, top + 12, lw, lh);
+    return top + lh + 24;
+  }
+  x.fillStyle = '#f2c230'; x.font = '800 48px system-ui, sans-serif';
+  x.fillText('ACERVO DE CAMISAS', CARD_W / 2, top + 70);
+  return top + 100;
+}
+function drawCardFooter(x, y) {
+  x.fillStyle = '#f2c230'; x.font = '700 42px system-ui, sans-serif';
+  x.fillText(fitText(x, publicLink(me.username).replace(/^https?:\/\//, ''), CARD_W - 120),
+    CARD_W / 2, y);
+}
+async function cardBlob(c) {
+  const blob = await new Promise(res => c.toBlob(res, 'image/png'));
+  if (!blob) throw new Error('Não consegui gerar o card neste navegador.');
+  return blob;
+}
+function drawCover(x, img, px, py, w, h) {
+  const k = Math.max(w / img.width, h / img.height);
+  const iw = img.width * k, ih = img.height * k;
+  x.drawImage(img, px + (w - iw) / 2, py + (h - ih) / 2, iw, ih);
+}
+
+// card da coleção inteira
 async function makeCollectionCard() {
   const list = (await api('/api/shirts')).shirts;
   const tenho = list.filter(s => s.status !== 'quero');
   const quero = list.length - tenho.length;
-  const picks = [...tenho.filter(s => s.photo), ...tenho.filter(s => !s.photo)].slice(0, 9);
+  const picks = [...tenho.filter(s => s.photo), ...tenho.filter(s => !s.photo)].slice(0, 12);
   const [avatar, logoSym, ...photos] = await Promise.all([
     loadCardImage(me.avatar), loadCardImage('/logo-simbolo.png'),
     ...picks.map(s => loadCardImage(s.photo))]);
-  const W = 1080, H = 1350;
-  const c = document.createElement('canvas'); c.width = W; c.height = H;
-  const x = c.getContext('2d');
-  const grad = x.createLinearGradient(0, 0, W, H);
-  grad.addColorStop(0, '#0b6b43'); grad.addColorStop(1, '#063d27');
-  x.fillStyle = grad; x.fillRect(0, 0, W, H);
-  x.fillStyle = 'rgba(242,194,48,.16)';
-  x.beginPath(); x.arc(W - 60, 40, 260, 0, Math.PI * 2); x.fill();
-  x.beginPath(); x.arc(30, H - 30, 220, 0, Math.PI * 2); x.fill();
-  x.textAlign = 'center';
-  if (logoSym) { // símbolo da logo sobre fundo branco arredondado
-    const lh = 96, lw = lh * logoSym.width / logoSym.height;
-    x.fillStyle = '#ffffff';
-    roundRectPath(x, W / 2 - lw / 2 - 22, 18, lw + 44, lh + 20, 24); x.fill();
-    x.drawImage(logoSym, W / 2 - lw / 2, 28, lw, lh);
-  } else {
-    x.fillStyle = '#f2c230'; x.font = '800 44px system-ui, sans-serif';
-    x.fillText('ACERVO DE CAMISAS', W / 2, 92);
-  }
+  const [c, x] = cardCanvas();
+  drawCardLogo(x, logoSym, 44);
   // avatar ou inicial
-  const cx = W / 2, cy = 205, r = 72;
+  const cx = CARD_W / 2, cy = 300, r = 80;
   x.save(); x.beginPath(); x.arc(cx, cy, r, 0, Math.PI * 2); x.clip();
   if (avatar) {
     const side = Math.min(avatar.width, avatar.height);
@@ -626,7 +660,7 @@ async function makeCollectionCard() {
       side, side, cx - r, cy - r, r * 2, r * 2);
   } else {
     x.fillStyle = '#ffffff'; x.fillRect(cx - r, cy - r, r * 2, r * 2);
-    x.fillStyle = '#0b6b43'; x.font = '800 76px system-ui, sans-serif';
+    x.fillStyle = '#0b6b43'; x.font = '800 84px system-ui, sans-serif';
     x.textBaseline = 'middle';
     x.fillText((me.name || '?').trim().charAt(0).toUpperCase(), cx, cy + 4);
     x.textBaseline = 'alphabetic';
@@ -634,62 +668,129 @@ async function makeCollectionCard() {
   x.restore();
   x.strokeStyle = '#f2c230'; x.lineWidth = 6;
   x.beginPath(); x.arc(cx, cy, r, 0, Math.PI * 2); x.stroke();
-  x.fillStyle = '#ffffff'; x.font = '800 58px system-ui, sans-serif';
-  x.fillText(fitText(x, me.name, W - 140), W / 2, 345);
-  x.fillStyle = '#cfe8da'; x.font = '600 40px system-ui, sans-serif';
-  x.fillText('@' + (me.username || ''), W / 2, 400);
-  // grade 3x3
-  const gap = 18, gx = 70, gy = 445, cell = (W - gx * 2 - gap * 2) / 3, cellH = 225;
-  for (let i = 0; i < 9; i++) {
+  x.fillStyle = '#ffffff';
+  x.fillText(fitFont(x, me.name || '', 800, 62, CARD_W - 140), CARD_W / 2, 452);
+  x.fillStyle = '#cfe8da'; x.font = '600 42px system-ui, sans-serif';
+  x.fillText('@' + (me.username || ''), CARD_W / 2, 510);
+  // grade 3 colunas x 4 linhas (até 12 camisas)
+  const gap = 16, gx = 60, gy = 550;
+  const cell = (CARD_W - gx * 2 - gap * 2) / 3, cellH = 262;
+  for (let i = 0; i < 12; i++) {
     const px = gx + (i % 3) * (cell + gap), py = gy + Math.floor(i / 3) * (cellH + gap);
-    x.save(); roundRectPath(x, px, py, cell, cellH, 22); x.clip();
+    x.save(); roundRectPath(x, px, py, cell, cellH, 24); x.clip();
     const img = photos[i];
-    if (img) {
-      const k = Math.max(cell / img.width, cellH / img.height);
-      const w = img.width * k, h = img.height * k;
-      x.drawImage(img, px + (cell - w) / 2, py + (cellH - h) / 2, w, h);
-    } else {
+    if (img) drawCover(x, img, px, py, cell, cellH);
+    else {
       x.fillStyle = 'rgba(255,255,255,.14)'; x.fillRect(px, py, cell, cellH);
-      x.fillStyle = '#ffffff'; x.font = '800 54px system-ui, sans-serif';
-      x.textBaseline = 'middle';
-      x.fillText(picks[i] ? fitText(x, picks[i].team, cell - 30) : '👕',
-        px + cell / 2, py + cellH / 2);
+      x.fillStyle = '#ffffff'; x.textBaseline = 'middle';
+      if (picks[i]) {
+        x.font = '64px system-ui, sans-serif';
+        x.fillText('👕', px + cell / 2, py + cellH / 2 - 42);
+        x.fillText(fitFont(x, picks[i].team, 800, 40, cell - 28), px + cell / 2, py + cellH / 2 + 52);
+      } else {
+        x.font = '64px system-ui, sans-serif';
+        x.fillText('👕', px + cell / 2, py + cellH / 2);
+      }
       x.textBaseline = 'alphabetic';
     }
     x.restore();
   }
-  x.fillStyle = '#ffffff'; x.font = '800 46px system-ui, sans-serif';
-  x.fillText(`${tenho.length} camisa${tenho.length === 1 ? '' : 's'} · ${quero} na lista de desejos`, W / 2, 1215);
-  x.fillStyle = '#f2c230'; x.font = '700 40px system-ui, sans-serif';
-  x.fillText(fitText(x, publicLink(me.username).replace(/^https?:\/\//, ''), W - 120), W / 2, 1285);
-  const blob = await new Promise(res => c.toBlob(res, 'image/png'));
-  if (!blob) throw new Error('Não consegui gerar o card neste navegador.');
-  return blob;
+  x.fillStyle = '#ffffff'; x.font = '800 48px system-ui, sans-serif';
+  x.fillText(`${tenho.length} camisa${tenho.length === 1 ? '' : 's'} · ${quero} na lista de desejos`,
+    CARD_W / 2, 1768);
+  drawCardFooter(x, 1848);
+  return cardBlob(c);
 }
-async function cardDialog() {
-  dlg.innerHTML = `<h2>Card da coleção</h2>
-    <p class="mut">Gerando imagem 1080×1350 para story/feed…</p>`;
-  dlg.showModal();
+
+// card de uma camisa só
+async function makeShirtCard(s) {
+  const [photo, logoSym] = await Promise.all([
+    loadCardImage(s.photo), loadCardImage('/logo-simbolo.png')]);
+  const [c, x] = cardCanvas();
+  drawCardLogo(x, logoSym, 44);
+  // foto grande
+  const px = 60, py = 232, pw = CARD_W - 120, ph = 1060;
+  x.save(); roundRectPath(x, px, py, pw, ph, 36); x.clip();
+  if (photo) drawCover(x, photo, px, py, pw, ph);
+  else {
+    const g = x.createLinearGradient(px, py, px, py + ph);
+    g.addColorStop(0, 'rgba(255,255,255,.22)'); g.addColorStop(1, 'rgba(255,255,255,.08)');
+    x.fillStyle = g; x.fillRect(px, py, pw, ph);
+    x.textBaseline = 'middle';
+    x.font = '300px system-ui, sans-serif';
+    x.fillText('👕', CARD_W / 2, py + ph / 2 - 110);
+    x.fillStyle = '#ffffff';
+    x.fillText(fitFont(x, s.team || '', 800, 76, pw - 100), CARD_W / 2, py + ph / 2 + 190);
+    x.textBaseline = 'alphabetic';
+  }
+  x.restore();
+  x.strokeStyle = 'rgba(242,194,48,.85)'; x.lineWidth = 5;
+  roundRectPath(x, px, py, pw, ph, 36); x.stroke();
+  if (s.status === 'quero') {
+    x.font = '800 38px system-ui, sans-serif';
+    const label = 'NA LISTA DE DESEJOS', bw = x.measureText(label).width + 56;
+    x.fillStyle = '#f2c230';
+    roundRectPath(x, CARD_W / 2 - bw / 2, py + ph - 92, bw, 64, 32); x.fill();
+    x.fillStyle = '#14231c'; x.textBaseline = 'middle';
+    x.fillText(label, CARD_W / 2, py + ph - 58);
+    x.textBaseline = 'alphabetic';
+  }
+  // dados da camisa
+  x.fillStyle = '#ffffff';
+  x.fillText(fitFont(x, s.team || '', 800, 80, CARD_W - 120), CARD_W / 2, 1412);
+  const line1 = [s.season, s.type].filter(Boolean).join(' · ');
+  if (line1) {
+    x.fillStyle = '#f2c230'; x.font = '700 52px system-ui, sans-serif';
+    x.fillText(fitText(x, line1, CARD_W - 120), CARD_W / 2, 1492);
+  }
+  const line2 = [s.size && 'Tamanho ' + s.size, s.brand,
+    s.player && (s.number ? s.player + ' #' + s.number : s.player),
+    !s.player && s.number && '#' + s.number].filter(Boolean).join(' · ');
+  if (line2) {
+    x.fillStyle = '#cfe8da'; x.font = '600 44px system-ui, sans-serif';
+    x.fillText(fitText(x, line2, CARD_W - 120), CARD_W / 2, 1568);
+  }
+  x.fillStyle = '#ffffff'; x.font = '600 44px system-ui, sans-serif';
+  x.fillText(fitText(x, 'da coleção de @' + (me.username || ''), CARD_W - 120), CARD_W / 2, 1688);
+  drawCardFooter(x, 1792);
+  return cardBlob(c);
+}
+
+// diálogo de prévia; sem argumento = coleção, com a camisa = card individual
+async function cardDialog(shirt) {
+  const s = shirt && shirt.team ? shirt : null;
+  const title = s ? 'Card da camisa' : 'Card da coleção';
+  dlg.innerHTML = `<h2>${title}</h2>
+    <p class="mut">Gerando imagem 1080×1920 (9:16) para story…</p>`;
+  if (!dlg.open) dlg.showModal();
   let blob;
-  try { blob = await makeCollectionCard(); }
-  catch (e) { dlg.innerHTML = `<h2>Card da coleção</h2><p class="err">${esc(e.message)}</p>
+  try { blob = s ? await makeShirtCard(s) : await makeCollectionCard(); }
+  catch (e) { dlg.innerHTML = `<h2>${title}</h2><p class="err">${esc(e.message)}</p>
     <p class="row"><button class="pri" onclick="document.querySelector('#dlg').close()">Fechar</button></p>`; return; }
   const url = URL.createObjectURL(blob);
-  const file = new File([blob], 'acervo-' + (me.username || 'camisas') + '.png', { type: 'image/png' });
-  dlg.innerHTML = `<h2>Card da coleção</h2>
-    <img class="cardprev" src="${url}" alt="Card da sua coleção">
+  const slug = t => norm(t).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const file = new File([blob],
+    s ? `camisa-${slug(s.team)}${s.season ? '-' + slug(s.season) : ''}.png`
+      : 'acervo-' + (me.username || 'camisas') + '.png',
+    { type: 'image/png' });
+  dlg.innerHTML = `<h2>${title}</h2>
+    <img class="cardprev" src="${url}" alt="${s ? 'Card da camisa ' + esc(s.team) : 'Card da sua coleção'}">
     <p class="mut center">${esc(publicLink(me.username))}</p>
     <div class="row" style="justify-content:center">
       <button class="pri" id="cardshare">Compartilhar</button>
       <button id="carddown">Baixar imagem</button>
+      ${s ? '<button id="cardback">Voltar à camisa</button>' : ''}
       <button onclick="document.querySelector('#dlg').close()">Fechar</button></div>`;
   const download = () => { const a = document.createElement('a');
     a.href = url; a.download = file.name; a.click(); };
   $('#carddown').onclick = download;
+  const back = $('#cardback'); if (back) back.onclick = () => shirtForm(s);
   $('#cardshare').onclick = async () => {
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      try { await navigator.share({ files: [file], title: 'Meu acervo de camisas',
-        text: 'Veja meu acervo: ' + publicLink(me.username) }); return; }
+      try { await navigator.share({ files: [file],
+        title: s ? `${s.team} ${s.season || ''}`.trim() + ' — Acervo de camisas' : 'Meu acervo de camisas',
+        text: (s ? `Minha camisa do ${s.team}${s.season ? ' ' + s.season : ''} 👕 ` : 'Veja meu acervo: ')
+          + publicLink(me.username) }); return; }
       catch (e) { if (e && e.name === 'AbortError') return; }
     }
     download();
@@ -780,9 +881,10 @@ function shirtForm(s) {
     <div class="row full"><button class="pri">Salvar</button>
       <button type="button" onclick="document.querySelector('#dlg').close()">Cancelar</button>
       ${s ? '<button type="button" class="del" id="del">Excluir</button>' : ''}
-      ${s ? '<button type="button" id="sell">Anunciar no marketplace</button>' : ''}</div>
+      ${s ? '<button type="button" id="sell">Anunciar no marketplace</button>' : ''}
+      ${s ? '<button type="button" id="sharecard">Compartilhar camisa</button>' : ''}</div>
   </form>`;
-  dlg.showModal();
+  if (!dlg.open) dlg.showModal();
   const findUrl = () => { const q = [$('#team').value, $('#season').value].join(' ').trim();
     $('#find').href = q ? 'https://www.google.com/search?q=' +
       encodeURIComponent('site:footballkitarchive.com ' + q) : 'https://www.footballkitarchive.com/pt/'; };
@@ -813,6 +915,7 @@ function shirtForm(s) {
   $('#undo').onclick = () => { photoData = photoOrig.data; $('#prev').src = photoOrig.src;
     $('#undo').hidden = true; };
   const rm = $('#rmphoto'); if (rm) rm.onclick = () => { photoData = ''; $('#prev').hidden = true; };
+  const sharecard = $('#sharecard'); if (sharecard) sharecard.onclick = () => cardDialog(s);
   const sell = $('#sell'); if (sell) sell.onclick = () => { dlg.close(); tab = 'market';
     render().then(() => listingForm(null, s)); };
   const del = $('#del'); if (del) del.onclick = async () => {
