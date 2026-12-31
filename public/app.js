@@ -1,0 +1,946 @@
+// Acervo de camisas — frontend (SPA, sem dependências)
+const $ = s => document.querySelector(s);
+const app = $('#app'), dlg = $('#dlg'), menu = $('#menu');
+let me = null, googleOn = false, tab = 'acervo', shirts = [], listings = [], myId = null;
+let viewUser = null, sharedView = null;
+if (localStorage.theme === 'dark') document.body.classList.add('dark');
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const money = v => v == null || v === '' ? '' :
+  Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+// ---------- modo de funcionamento ----------
+// Com public/config.js preenchido: Supabase direto do navegador
+// (site estático na Vercel/Netlify/Cloudflare Pages, grátis).
+// Sem config: servidor local Node/SQLite (npm start), se estiver rodando.
+const CFG = window.ACERVO_CONFIG || {};
+const SB_ON = /^https:\/\/.+\.supabase\.co/.test(CFG.SUPABASE_URL || '') &&
+  (CFG.SUPABASE_ANON_KEY || '').length > 30 && !CFG.SUPABASE_ANON_KEY.includes('COLE_AQUI');
+let sb = null;
+if (SB_ON && window.supabase) sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY);
+
+async function api(path, opts = {}) {
+  if (sb) return sbApi(path, opts);
+  const r = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts,
+    body: opts.body ? JSON.stringify(opts.body) : undefined });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(data.message || data.error || 'Erro'); e.data = data; throw e; }
+  return data;
+}
+
+// ---------- camada Supabase (mesmas rotas da API local) ----------
+const sbErr = e => new Error(sbMsg(e && e.message));
+function sbMsg(m) {
+  m = String(m || 'Erro');
+  if (/Invalid login credentials/i.test(m)) return 'E-mail ou senha incorretos.';
+  if (/already registered|already been registered/i.test(m)) return 'Este e-mail já tem conta. Faça login.';
+  if (/Email not confirmed/i.test(m)) return 'Confirme seu e-mail pelo link que enviamos e depois entre.';
+  if (/profiles_username_key|duplicate key/i.test(m)) return 'Esse @usuário já está em uso. Escolha outro.';
+  if (/Password should be/i.test(m)) return 'A senha precisa ter pelo menos 6 caracteres.';
+  return m;
+}
+async function sbUser() { const { data } = await sb.auth.getUser(); return data.user || null; }
+async function sbProfile(id) {
+  const { data, error } = await sb.from('profiles')
+    .select('id,name,username,favorite_team,avatar,privacy').eq('id', id).maybeSingle();
+  if (error) throw sbErr(error); return data;
+}
+async function sbEnsureProfile(u) {
+  let p = await sbProfile(u.id);
+  if (!p) { // conta antiga/sem trigger: cria o perfil agora
+    const meta = u.user_metadata || {};
+    let username = norm(meta.username || (u.email || '').split('@')[0]).replace(/[^a-z0-9._]/g, '');
+    if (username.length < 3) username = 'colecionador-' + u.id.slice(0, 6);
+    const row = { id: u.id, name: meta.name || meta.full_name || (u.email || '').split('@')[0],
+      username, favorite_team: meta.favorite_team || '', avatar: meta.avatar_url || '' };
+    let r = await sb.from('profiles').insert(row);
+    if (r.error) { row.username += '-' + u.id.slice(0, 6);
+      r = await sb.from('profiles').insert(row); if (r.error) throw sbErr(r.error); }
+    p = await sbProfile(u.id);
+  }
+  return p;
+}
+async function sbCounts(id) {
+  const [a, b] = await Promise.all([
+    sb.from('follows').select('*', { count: 'exact', head: true }).eq('following_id', id),
+    sb.from('follows').select('*', { count: 'exact', head: true }).eq('follower_id', id)]);
+  return { followers: a.count || 0, following: b.count || 0 };
+}
+const sbMapUser = (p, extra = {}) => ({ id: p.id, name: p.name || '', username: p.username || '',
+  favoriteTeam: p.favorite_team || '', avatar: p.avatar || '', privacy: p.privacy || 'private', ...extra });
+const sbMapShirt = s => ({ ...s, created: Date.parse(s.created_at) || 0 });
+async function sbUpload(dataUrl) {
+  if (!dataUrl) return '';
+  if (!String(dataUrl).startsWith('data:')) return dataUrl;
+  const u = await sbUser();
+  const blob = await (await fetch(dataUrl)).blob();
+  const path = u.id + '/' + (crypto.randomUUID ? crypto.randomUUID() : Date.now()) + '.jpg';
+  const { error } = await sb.storage.from('fotos').upload(path, blob, { contentType: 'image/jpeg' });
+  if (error) throw sbErr(error);
+  return sb.storage.from('fotos').getPublicUrl(path).data.publicUrl;
+}
+async function sbMe() {
+  const u = await sbUser(); if (!u) return { user: null, google: true };
+  const p = await sbEnsureProfile(u);
+  const [counts, share] = await Promise.all([sbCounts(u.id), sb.rpc('get_my_share')]);
+  return { google: true, user: sbMapUser(p, { email: u.email, ...counts,
+    shareCode: share.data || '' }) };
+}
+async function sbApi(path, opts = {}) {
+  const method = opts.method || 'GET', b = opts.body || {};
+  const seg = path.split('?')[0].split('/').filter(Boolean); // ['api', ...]
+  const need = async () => { const u = await sbUser();
+    if (!u) throw new Error('Faça login para continuar.'); return u; };
+
+  if (path === '/api/me' && method === 'GET') return sbMe();
+  if (path === '/api/register') {
+    const { data, error } = await sb.auth.signUp({ email: b.email, password: b.password,
+      options: { data: { name: b.name || '', username: b.username || '',
+        favorite_team: b.favoriteTeam || '' },
+        emailRedirectTo: location.origin + location.pathname } });
+    if (error) throw sbErr(error);
+    if (!data.session) throw new Error('Conta criada! Confirme pelo link no seu e-mail e depois entre.');
+    return sbMe();
+  }
+  if (path === '/api/login') {
+    const { error } = await sb.auth.signInWithPassword({ email: b.email, password: b.password });
+    if (error) throw sbErr(error); return sbMe();
+  }
+  if (path === '/api/logout') { await sb.auth.signOut(); return { ok: true }; }
+  if (path === '/api/me' && method === 'PATCH') {
+    const u = await need(); const row = {};
+    if (b.name !== undefined) row.name = b.name;
+    if (b.favoriteTeam !== undefined) row.favorite_team = b.favoriteTeam;
+    if (b.privacy !== undefined) row.privacy = b.privacy;
+    if (b.username !== undefined) {
+      const un = String(b.username).trim().toLowerCase().replace(/^@/, '');
+      if (!/^[a-z0-9._]{3,30}$/.test(un))
+        throw new Error('@usuário: use 3 a 30 letras minúsculas, números, ponto ou underline.');
+      row.username = un;
+    }
+    if (b.avatar !== undefined) row.avatar = await sbUpload(b.avatar);
+    const { error } = await sb.from('profiles').update(row).eq('id', u.id);
+    if (error) throw sbErr(error); return sbMe();
+  }
+  if (path === '/api/me/password') {
+    const u = await need();
+    const chk = await sb.auth.signInWithPassword({ email: u.email, password: b.current });
+    if (chk.error) throw new Error('Senha atual incorreta.');
+    const { error } = await sb.auth.updateUser({ password: b.next });
+    if (error) throw sbErr(error); return { ok: true };
+  }
+  if (path === '/api/me/share') {
+    await need();
+    const { data, error } = await sb.rpc('set_my_share', { p_on: !!b.on });
+    if (error) throw sbErr(error);
+    return { shareCode: data || '',
+      url: data ? location.origin + location.pathname + '?colecao=' + data : '' };
+  }
+  if (seg[1] === 'shared') {
+    const { data, error } = await sb.rpc('get_shared_collection', { p_code: seg[2] });
+    if (error) throw sbErr(error);
+    if (!data) throw new Error('Link de coleção não encontrado ou desativado.');
+    return { owner: { name: data.owner.name, username: data.owner.username,
+        favoriteTeam: data.owner.favorite_team, avatar: data.owner.avatar },
+      shirts: (data.shirts || []).map(sbMapShirt) };
+  }
+  if (path === '/api/shirts' && method === 'GET') {
+    const u = await need();
+    const { data, error } = await sb.from('shirts').select('*')
+      .eq('user_id', u.id).order('created_at');
+    if (error) throw sbErr(error); return { shirts: data.map(sbMapShirt) };
+  }
+  if (path === '/api/stats') {
+    const { shirts: mine } = await sbApi('/api/shirts');
+    const byTeam = {}, byDecade = {};
+    let totalPaid = 0, totalEst = 0;
+    for (const s of mine) {
+      byTeam[s.team] = (byTeam[s.team] || 0) + 1;
+      const y = parseInt(s.season, 10);
+      if (y) { const d = Math.floor(y / 10) * 10 + 's'; byDecade[d] = (byDecade[d] || 0) + 1; }
+      totalPaid += +s.price_paid || 0; totalEst += +s.est_value || 0;
+    }
+    return { tenho: mine.filter(s => s.status !== 'quero').length,
+      quero: mine.filter(s => s.status === 'quero').length,
+      totalPaid, totalEst, byTeam, byDecade };
+  }
+  if (seg[1] === 'shirts' && (method === 'POST' || method === 'PUT' || method === 'DELETE')) {
+    const u = await need();
+    if (method === 'DELETE') {
+      const { error } = await sb.from('shirts').delete().eq('id', seg[2]).eq('user_id', u.id);
+      if (error) throw sbErr(error); return { ok: true };
+    }
+    const row = { team: b.team, season: b.season || '', type: b.type || 'Titular',
+      brand: b.brand || '', size: b.size || '', player: b.player || '', number: b.number || '',
+      cond: b.cond || '', status: b.status || 'tenho', notes: b.notes || '', link: b.link || '',
+      price_paid: b.pricePaid ?? null, est_value: b.estValue ?? null };
+    if (b.photo !== undefined) row.photo = await sbUpload(b.photo);
+    if (method === 'POST') {
+      if (!b.force) {
+        const { data: mine } = await sb.from('shirts').select('team,season,type').eq('user_id', u.id);
+        if ((mine || []).some(s => norm(s.team) === norm(row.team) &&
+            (s.season || '') === row.season && (s.type || '') === row.type)) {
+          const e = new Error('Você já tem essa camisa cadastrada (' + row.team + ' ' +
+            row.season + ' ' + row.type + '). Cadastrar mesmo assim?');
+          e.data = { error: 'duplicada' }; throw e;
+        }
+      }
+      const { data, error } = await sb.from('shirts')
+        .insert({ ...row, user_id: u.id }).select().single();
+      if (error) throw sbErr(error); return { shirt: sbMapShirt(data) };
+    }
+    const { error } = await sb.from('shirts').update(row).eq('id', seg[2]).eq('user_id', u.id);
+    if (error) throw sbErr(error); return { ok: true };
+  }
+  if (path === '/api/listings' && method === 'GET') {
+    const u = await need();
+    const { data, error } = await sb.from('listings')
+      .select('*, seller:profiles!listings_user_id_fkey(name,username,avatar,favorite_team)')
+      .order('created_at', { ascending: false });
+    if (error) throw sbErr(error);
+    return { myId: u.id, listings: data.map(l => ({ ...l,
+      seller_name: l.seller ? l.seller.name : '', seller_username: l.seller ? l.seller.username : '' })) };
+  }
+  if (seg[1] === 'listings' && method !== 'GET') {
+    const u = await need();
+    if (method === 'DELETE') {
+      const { error } = await sb.from('listings').delete().eq('id', seg[2]).eq('user_id', u.id);
+      if (error) throw sbErr(error); return { ok: true };
+    }
+    if (method === 'PATCH') {
+      const { error } = await sb.from('listings').update({ status: b.status })
+        .eq('id', seg[2]).eq('user_id', u.id);
+      if (error) throw sbErr(error); return { ok: true };
+    }
+    const whats = String(b.whatsapp || '').replace(/\D/g, '');
+    if (whats.length < 10) throw new Error('Informe seu WhatsApp com DDD (ex.: 5524999999999).');
+    const row = { team: b.team, season: b.season || '', type: b.type || '', size: b.size || '',
+      cond: b.cond || '', price: b.price ?? null, city: b.city || '', whatsapp: whats };
+    if (method === 'POST') {
+      if (b.photo) row.photo = await sbUpload(b.photo);
+      else if (b.shirtId) {
+        const { data: sh } = await sb.from('shirts').select('photo').eq('id', b.shirtId).maybeSingle();
+        row.photo = sh ? sh.photo : ''; row.shirt_id = b.shirtId;
+      }
+      const { error } = await sb.from('listings').insert({ ...row, user_id: u.id });
+      if (error) throw sbErr(error); return { ok: true };
+    }
+    const { error } = await sb.from('listings').update(row).eq('id', seg[2]).eq('user_id', u.id);
+    if (error) throw sbErr(error); return { ok: true };
+  }
+  if (seg[1] === 'users' && method === 'GET' && seg[2]) {
+    const u = await need();
+    const { data: p, error } = await sb.from('profiles')
+      .select('id,name,username,favorite_team,avatar,privacy')
+      .eq('username', decodeURIComponent(seg[2]).toLowerCase()).maybeSingle();
+    if (error) throw sbErr(error);
+    if (!p) throw new Error('Usuário não encontrado.');
+    const [counts, fol, followers, following] = await Promise.all([sbCounts(p.id),
+      sb.from('follows').select('*').eq('follower_id', u.id).eq('following_id', p.id),
+      sb.from('follows').select('follower_id').eq('following_id', p.id),
+      sb.from('follows').select('following_id').eq('follower_id', p.id)]);
+    const isMe = p.id === u.id, followingHim = (fol.data || []).length > 0;
+    let shirtsList = null;
+    if (isMe || p.privacy === 'public' || (p.privacy === 'followers' && followingHim)) {
+      const { data } = await sb.from('shirts').select('*').eq('user_id', p.id).order('created_at');
+      shirtsList = (data || []).map(sbMapShirt);
+    }
+    const people = async ids => {
+      if (!ids.length) return [];
+      const { data } = await sb.from('profiles')
+        .select('id,name,username,favorite_team,avatar,privacy').in('id', ids);
+      const mine = new Set(((await sb.from('follows').select('following_id')
+        .eq('follower_id', u.id)).data || []).map(x => x.following_id));
+      return (data || []).map(x => sbMapUser(x,
+        { followers: 0, following: mine.has(x.id), isMe: x.id === u.id }));
+    };
+    return { user: sbMapUser(p, { ...counts, isMe, following: followingHim }),
+      shirts: shirtsList,
+      followersList: await people((followers.data || []).map(x => x.follower_id)),
+      followingList: await people((following.data || []).map(x => x.following_id)) };
+  }
+  if (seg[1] === 'users' && method === 'GET') {
+    const u = await need();
+    const q = decodeURIComponent((path.split('q=')[1] || '')).trim();
+    let query = sb.from('profiles').select('id,name,username,favorite_team,avatar,privacy').limit(30);
+    if (q) { const like = '%' + q.replace(/[%_,()]/g, '') + '%';
+      query = query.or(`name.ilike.${like},username.ilike.${like},favorite_team.ilike.${like}`); }
+    const { data, error } = await query;
+    if (error) throw sbErr(error);
+    const mine = new Set(((await sb.from('follows').select('following_id')
+      .eq('follower_id', u.id)).data || []).map(x => x.following_id));
+    const users = [];
+    for (const p of data || []) users.push(sbMapUser(p,
+      { ...(await sbCounts(p.id)), following: mine.has(p.id), isMe: p.id === u.id }));
+    return { users };
+  }
+  if (seg[1] === 'follow') {
+    const u = await need();
+    if (method === 'POST') {
+      const { error } = await sb.from('follows')
+        .insert({ follower_id: u.id, following_id: seg[2] });
+      if (error && !/duplicate/i.test(error.message)) throw sbErr(error);
+    } else {
+      const { error } = await sb.from('follows').delete()
+        .eq('follower_id', u.id).eq('following_id', seg[2]);
+      if (error) throw sbErr(error);
+    }
+    return { ok: true };
+  }
+  if (path === '/api/feed') {
+    const u = await need();
+    const { data: fol } = await sb.from('follows').select('following_id').eq('follower_id', u.id);
+    const ids = (fol || []).map(x => x.following_id);
+    if (!ids.length) return { shirts: [] };
+    const [{ data }, { data: owners }] = await Promise.all([
+      sb.from('shirts').select('*').in('user_id', ids)
+        .order('created_at', { ascending: false }).limit(60),
+      sb.from('profiles').select('id,username').in('id', ids)]);
+    const names = Object.fromEntries((owners || []).map(o => [o.id, o.username]));
+    return { shirts: (data || []).map(s =>
+      ({ ...sbMapShirt(s), owner_username: names[s.user_id] || '' })) };
+  }
+  if (path === '/api/import-starter' && method === 'POST') {
+    const u = await need();
+    const starter = await (await fetch('seed-camisas.json')).json();
+    const { data: mine } = await sb.from('shirts').select('team,season,type').eq('user_id', u.id);
+    const has = new Set((mine || []).map(s => norm(s.team) + '|' + s.season + '|' + s.type));
+    const rows = starter.filter(s => !has.has(norm(s.team) + '|' + (s.season || '') + '|' + s.type))
+      .map(s => ({ user_id: u.id, team: s.team, season: s.season || '', type: s.type || 'Titular',
+        brand: s.brand || '', size: s.size || '', number: s.number || '', status: s.status,
+        notes: s.notes || '', photo: s.photo ? new URL(s.photo, location.href).href : '' }));
+    if (rows.length) { const { error } = await sb.from('shirts').insert(rows);
+      if (error) throw sbErr(error); }
+    return { added: rows.length };
+  }
+  throw new Error('Recurso não disponível neste modo.');
+}
+const avatarHtml = (u, sm) => u && u.avatar
+  ? `<img class="avatar ${sm ? 'sm' : ''}" src="${esc(u.avatar)}" alt="">`
+  : `<div class="avatar ${sm ? 'sm' : ''}">👕</div>`;
+const shirtCard = (s, onclick) => `
+  <button class="item" ${onclick ? `onclick="${onclick}"` : ''}>
+    <div class="pic">${s.photo ? `<img src="${esc(s.photo)}" alt="" loading="lazy">` : esc(s.number || '👕')}</div>
+    <div class="info"><h3>${esc(s.team)}</h3>
+      <div>${esc([s.season, s.type].filter(Boolean).join(' · '))}</div>
+      <div class="mut">${esc([s.size && 'Tam. ' + s.size, s.player].filter(Boolean).join(' · '))}</div>
+      ${s.status === 'quero' ? '<span class="want">Quero</span>' : ''}
+    </div></button>`;
+
+// ---------- autenticação ----------
+function authScreen(mode = 'login') {
+  menu.hidden = true;
+  const reg = mode === 'register';
+  app.innerHTML = `<div class="auth card">
+    <h1>Acervo de camisas</h1>
+    <p class="mut">Catalogue suas camisas, siga colecionadores e negocie no marketplace. Grátis.</p>
+    <form id="authf">
+      ${reg ? `<label class="full">Nome<input name="name" required autocomplete="name"></label>
+      <label class="full">@usuário (opcional)<input name="username" placeholder="seu.nome" autocomplete="username"></label>
+      <label class="full">Time que torce<input name="favoriteTeam" list="teams" placeholder="Ex.: Flamengo"></label>` : ''}
+      <label class="full">E-mail<input name="email" type="email" required autocomplete="email"></label>
+      <label class="full">Senha<input name="password" type="password" required minlength="6"
+        autocomplete="${reg ? 'new-password' : 'current-password'}"></label>
+      <p class="err full" id="autherr"></p>
+      <button class="pri full">${reg ? 'Criar conta grátis' : 'Entrar'}</button>
+    </form>
+    <datalist id="teams">${['Flamengo','Corinthians','São Paulo','Palmeiras','Santos','Grêmio','Internacional','Atlético Mineiro','Cruzeiro','Botafogo','Fluminense','Vasco','Bahia','Fortaleza','Angra dos Reis EC','Borussia Dortmund','Real Madrid','Barcelona'].map(t => `<option value="${t}">`).join('')}</datalist>
+    <p class="center"><button type="button" id="google" style="width:100%">Entrar com Google${googleOn ? '' : ' (em breve neste servidor)'}</button></p>
+    ${reg ? '' : '<p class="center mut"><a href="#" id="forgot">Esqueci minha senha</a></p>'}
+    <p class="center mut">${reg ? 'Já tem conta?' : 'Ainda não tem conta?'}
+      <a href="#" id="swap">${reg ? 'Entrar' : 'Criar conta grátis'}</a></p></div>`;
+  $('#swap').onclick = e => { e.preventDefault(); authScreen(reg ? 'login' : 'register'); };
+  $('#google').onclick = async () => {
+    if (sb) { const { error } = await sb.auth.signInWithOAuth({ provider: 'google',
+        options: { redirectTo: location.origin + location.pathname } });
+      if (error) $('#autherr').textContent = sbMsg(error.message); }
+    else location.href = '/auth/google'; };
+  const fg = $('#forgot'); if (fg) fg.onclick = async e => { e.preventDefault();
+    const email = document.querySelector('input[name=email]').value.trim();
+    if (!email) { $('#autherr').textContent = 'Digite seu e-mail acima primeiro.'; return; }
+    if (sb) { const { error } = await sb.auth.resetPasswordForEmail(email,
+        { redirectTo: location.origin + location.pathname });
+      $('#autherr').textContent = error ? sbMsg(error.message)
+        : 'Enviamos um link de recuperação para ' + email + '.'; }
+    else $('#autherr').textContent = 'Recuperação por e-mail disponível na versão online (Supabase).'; };
+  $('#authf').onsubmit = async e => { e.preventDefault();
+    const b = Object.fromEntries(new FormData(e.target));
+    try { const r = await api(reg ? '/api/register' : '/api/login', { method: 'POST', body: b });
+      me = r.user; start();
+    } catch (err) { $('#autherr').textContent = err.message; } };
+}
+
+// ---------- navegação ----------
+function start() {
+  menu.hidden = false;
+  menu.querySelectorAll('button').forEach(b => b.onclick = () => { tab = b.dataset.tab; viewUser = null; render(); });
+  render();
+}
+function render() {
+  menu.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab && !viewUser));
+  if (sharedView) return sharedScreen();
+  if (viewUser) return publicProfile(viewUser);
+  ({ acervo: acervoScreen, market: marketScreen, seguindo: seguindoScreen, perfil: perfilScreen })[tab]();
+}
+
+// ---------- meu acervo ----------
+let filter = { q: '', status: '', sort: 'az' };
+async function acervoScreen() {
+  app.innerHTML = '<p class="mut">Carregando seu acervo…</p>';
+  shirts = (await api('/api/shirts')).shirts;
+  const tenho = shirts.filter(s => s.status !== 'quero').length;
+  app.innerHTML = `
+    <h1>Acervo de camisas</h1>
+    <p class="mut">${tenho} camisa${tenho === 1 ? '' : 's'} na sua lista · ${shirts.length - tenho} na lista de desejos</p>
+    <p><span class="badge">Plano Gratuito · tudo liberado</span></p>
+    <p class="mut">${esc(me.name)}${me.username ? ' · @' + esc(me.username) : ''}${me.favoriteTeam ? ' · torce para o ' + esc(me.favoriteTeam) : ''}</p>
+    <div class="bar">
+      <button id="theme">${document.body.classList.contains('dark') ? 'Tema claro' : 'Tema escuro'}</button>
+      <button id="stats">Estatísticas</button>
+      <button id="share">Compartilhar</button>
+      <button class="pri" id="add">Adicionar camisa</button>
+    </div>
+    <div class="bar">
+      <input type="search" id="q" placeholder="Buscar time, temporada, jogador" value="${esc(filter.q)}">
+      <select id="fs"><option value="">Todas</option>
+        <option value="tenho" ${filter.status === 'tenho' ? 'selected' : ''}>Tenho</option>
+        <option value="quero" ${filter.status === 'quero' ? 'selected' : ''}>Quero</option></select>
+      <select id="ord">
+        ${[['az','Time (A–Z)'],['za','Time (Z–A)'],['new','Ano (mais novo)'],['old','Ano (mais antigo)'],['add','Recentes']]
+          .map(([v, l]) => `<option value="${v}" ${filter.sort === v ? 'selected' : ''}>${l}</option>`).join('')}
+      </select>
+      <button id="pdf">Baixar PDF</button><button id="csv">Baixar planilha (CSV)</button>
+    </div>
+    <div id="grid"></div>`;
+  const draw = () => {
+    let list = shirts.filter(s => (!filter.status || s.status === filter.status) &&
+      norm([s.team, s.season, s.type, s.brand, s.player, s.number, s.size].join(' ')).includes(norm(filter.q)));
+    const byName = (a, b) => norm(a.team).localeCompare(norm(b.team));
+    const byYear = (a, b, d) => d * String(a.season).localeCompare(String(b.season)) || byName(a, b);
+    list.sort({ az: (a, b) => byName(a, b) || byYear(a, b, -1), za: (a, b) => byName(b, a),
+      new: (a, b) => byYear(a, b, -1), old: (a, b) => byYear(a, b, 1),
+      add: (a, b) => b.created - a.created }[filter.sort]);
+    $('#grid').innerHTML = list.length
+      ? `<div class="grid">${list.map(s => shirtCard(s, `openShirt(${s.id})`)).join('')}</div>`
+      : `<div class="empty"><h2>${shirts.length ? 'Nada encontrado' : 'Nenhuma camisa ainda'}</h2>
+         <p class="mut">Toque em “Adicionar camisa” para cadastrar.</p>
+         ${sb && !shirts.length ? '<p><button id="starter">Importar as 23 camisas do Anderson</button></p>' : ''}
+         </div>`;
+    window._shown = list;
+  };
+  draw();
+  const st = $('#starter'); if (st) st.onclick = async () => { st.disabled = true;
+    st.textContent = 'Importando…';
+    try { const r = await api('/api/import-starter', { method: 'POST' });
+      alert(r.added + ' camisa(s) importada(s).'); render(); }
+    catch (e) { alert(e.message); st.disabled = false; } };
+  $('#q').oninput = e => { filter.q = e.target.value; draw(); };
+  $('#fs').onchange = e => { filter.status = e.target.value; draw(); };
+  $('#ord').onchange = e => { filter.sort = e.target.value; draw(); };
+  $('#add').onclick = () => shirtForm();
+  $('#theme').onclick = () => { document.body.classList.toggle('dark');
+    localStorage.theme = document.body.classList.contains('dark') ? 'dark' : 'light'; render(); };
+  $('#stats').onclick = statsDialog;
+  $('#share').onclick = shareDialog;
+  $('#csv').onclick = exportCsv;
+  $('#pdf').onclick = () => window.print();
+}
+window.openShirt = id => shirtForm(shirts.find(s => s.id === id));
+
+function exportCsv() {
+  const head = ['Time','Temporada','Modelo','Marca','Tamanho','Jogador','Número','Estado','Situação','Preço pago','Valor estimado','Observações','Link'];
+  const cell = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+  const rows = [head, ...(window._shown || shirts).map(s =>
+    [s.team, s.season, s.type, s.brand, s.size, s.player, s.number, s.cond, s.status,
+     s.price_paid ?? '', s.est_value ?? '', s.notes, s.link])];
+  const blob = new Blob(['\ufeff' + rows.map(r => r.map(cell).join(';')).join('\r\n')],
+    { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+  a.download = 'acervo-camisas.csv'; a.click(); URL.revokeObjectURL(a.href);
+}
+async function statsDialog() {
+  const s = await api('/api/stats');
+  const rows = o => Object.entries(o).sort((a, b) => b[1] - a[1])
+    .map(([k, v]) => `<div class="row" style="justify-content:space-between"><span>${esc(k)}</span><b>${v}</b></div>`).join('') || '<p class="mut">—</p>';
+  dlg.innerHTML = `<h2>Estatísticas do acervo</h2>
+    <div class="statgrid">
+      <div class="stat"><b>${s.tenho}</b>camisas que tenho</div>
+      <div class="stat"><b>${s.quero}</b>na lista de desejos</div>
+      <div class="stat"><b>${money(s.totalPaid) || 'R$ 0'}</b>total pago</div>
+      <div class="stat"><b>${money(s.totalEst) || 'R$ 0'}</b>valor estimado</div>
+    </div><h3>Por time</h3>${rows(s.byTeam)}<h3>Por década</h3>${rows(s.byDecade)}
+    <p class="row"><button class="pri" onclick="document.querySelector('#dlg').close()">Fechar</button></p>`;
+  dlg.showModal();
+}
+async function shareDialog() {
+  dlg.innerHTML = `<h2>Compartilhar coleção</h2>
+    <p class="mut">Quem tiver o link vê seu acervo (somente leitura), sem precisar de conta.</p>
+    <p id="shareinfo">${me.shareCode ? 'Compartilhamento ativo.' : 'Compartilhamento desativado.'}</p>
+    <div class="row"><button class="pri" id="sharebtn">${me.shareCode ? 'Desativar' : 'Ativar e gerar link'}</button>
+    <button onclick="document.querySelector('#dlg').close()">Fechar</button></div>`;
+  dlg.showModal();
+  $('#sharebtn').onclick = async () => {
+    const r = await api('/api/me/share', { method: 'POST', body: { on: !me.shareCode } });
+    me.shareCode = r.shareCode;
+    $('#shareinfo').innerHTML = r.url
+      ? `Link: <a href="${esc(r.url)}">${esc(r.url)}</a> <button id="copy">Copiar link</button>`
+      : 'Compartilhamento desativado.';
+    $('#sharebtn').textContent = r.url ? 'Desativar' : 'Ativar e gerar link';
+    const c = $('#copy'); if (c) c.onclick = () => navigator.clipboard.writeText(r.url);
+  };
+}
+async function sharedScreen() {
+  try {
+    const r = await api('/api/shared/' + sharedView);
+    menu.hidden = !me;
+    app.innerHTML = `<h1>Acervo de ${esc(r.owner.name)}</h1>
+      <p class="mut">@${esc(r.owner.username || '')}${r.owner.favoriteTeam ? ' · torce para o ' + esc(r.owner.favoriteTeam) : ''} · somente leitura</p>
+      <div class="grid">${r.shirts.map(s => shirtCard(s)).join('')}</div>
+      ${me ? '<p><button onclick="location.href=\'/\'">Voltar ao meu acervo</button></p>'
+           : '<p><button class="pri" onclick="location.href=\'/\'">Criar minha conta grátis</button></p>'}`;
+  } catch (e) { app.innerHTML = `<div class="empty"><h2>${esc(e.message)}</h2>
+    <p><button class="pri" onclick="location.href=location.pathname">Ir para o Acervo de camisas</button></p></div>`; }
+}
+
+// ---------- formulário de camisa ----------
+function parseFka(text) {
+  const u = (String(text).match(/(?:https?:\/\/)?(?:[a-z]+\.)?footballkitarchive\.com\/\S*/i) || [])[0];
+  if (!u) return null;
+  let path; try { path = decodeURIComponent(new URL(/^http/i.test(u) ? u : 'https://' + u).pathname).toLowerCase(); }
+  catch { return null; }
+  const slug = path.split('/').filter(x => x && !/^(\d+|[a-z]{2})$/.test(x)).pop() || '';
+  const w = slug.replace(/-\d{3,}$/, m2 => /^-(19|20)\d\d$/.test(m2) ? m2 : '').split('-').filter(Boolean);
+  const i = w.findIndex(x => /^(19|20)\d\d$/.test(x));
+  if (i < 0) return null;
+  let season = w[i], end = i + 1;
+  if (/^\d\d$/.test(w[end] || '')) { season += '/' + w[end]; end++; }
+  let team = w.slice(0, i), kind = w.slice(end);
+  const c = team.findIndex(x => x === 'camisa' || x === 'uniforme');
+  if (c >= 0 && c < 3) { kind = team.slice(0, c).concat(kind); team = team.slice(c);
+    const K = /^(titular|reserva|alternativa|terceir[ao]|quart[ao]|goleiro|treino|treinamento|especial|comemorativa|aquecimento|pre|jogo|de|do|da|aniversario|final|rosa|outubro|[1-9])$/;
+    let n = 1; while (n < team.length - 1 && K.test(team[n])) n++;
+    kind = team.slice(1, n).concat(kind); team = team.slice(n); }
+  if (!team.length) return null;
+  const t = kind.join(' ');
+  const type = /goleiro|goalkeeper|\bgk\b/.test(t) ? 'Goleiro' : /trein|training|aquecimento|warm|pre/.test(t) ? 'Treino'
+    : /titular|\bhome\b/.test(t) ? 'Titular' : /reserva|alternativa|\baway\b/.test(t) ? 'Reserva'
+    : /terceir|third/.test(t) ? 'Terceira' : /quart|fourth/.test(t) ? 'Quarta' : t ? 'Especial' : 'Outro';
+  const name = team.map(x => /^(fc|ec|sc|ca|cr|ac|se|cf)$/.test(x) ? x.toUpperCase()
+    : x[0].toUpperCase() + x.slice(1)).join(' ');
+  return { team: name, season, type };
+}
+let photoData = null, photoOrig = null;
+function shirtForm(s) {
+  photoData = null; photoOrig = null;
+  const v = k => esc(s ? s[k] ?? '' : '');
+  dlg.innerHTML = `<form id="sf">
+    <h2 class="full">${s ? 'Editar camisa' : 'Nova camisa'}</h2>
+    <div class="full card" style="margin:0">
+      <b>Football Kit Archive</b> <span class="mut">(opcional)</span><br>
+      <a id="find" target="_blank" rel="noopener" href="https://www.footballkitarchive.com/pt/">Procurar o modelo no site ↗</a>
+      <label style="margin-top:8px">Cole aqui o link da camisa
+        <input id="link" value="${v('link')}" placeholder="https://www.footballkitarchive.com/pt/..."></label>
+      <span class="mut" id="lm">O link preenche time, temporada e modelo.</span>
+    </div>
+    <label class="full">Time ou seleção<input id="team" required value="${v('team')}"></label>
+    <label>Temporada<input id="season" placeholder="2019 ou 2019/20" value="${v('season')}"></label>
+    <label>Modelo<select id="type">${['Titular','Reserva','Terceira','Quarta','Goleiro','Treino','Especial','Outro']
+      .map(t => `<option ${s && s.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+    <label>Marca<input id="brand" value="${v('brand')}"></label>
+    <label>Tamanho<input id="size" value="${v('size')}" placeholder="M"></label>
+    <label>Jogador<input id="player" value="${v('player')}"></label>
+    <label>Número<input id="number" value="${v('number')}"></label>
+    <label>Estado<select id="cond"><option value="">Não informado</option>
+      ${['Nova com etiqueta','Ótima','Boa','Com marcas de uso']
+        .map(t => `<option ${s && s.cond === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+    <label>Situação<select id="status">
+      <option value="tenho" ${s && s.status !== 'quero' ? 'selected' : ''}>Tenho</option>
+      <option value="quero" ${s && s.status === 'quero' ? 'selected' : ''}>Quero</option></select></label>
+    <label>Preço pago (R$)<input id="pricePaid" type="number" step="0.01" min="0" value="${s && s.price_paid != null ? s.price_paid : ''}"></label>
+    <label>Valor estimado (R$)<input id="estValue" type="number" step="0.01" min="0" value="${s && s.est_value != null ? s.est_value : ''}"></label>
+    <div class="full">
+      <label>Foto da camisa<input id="photo" type="file" accept="image/*"></label>
+      <div id="paste" contenteditable="true">Ou cole a foto aqui (segurar e Colar)</div>
+      <img id="prev" alt="Foto escolhida" ${s && s.photo ? `src="${esc(s.photo)}"` : 'hidden'}>
+      <div class="row">
+        <button type="button" id="std" ${s && s.photo ? '' : 'hidden'}>Padronizar foto</button>
+        <button type="button" id="mock" ${s && s.photo ? '' : 'hidden'}>Virar mockup</button>
+        <button type="button" id="undo" hidden>Voltar à original</button>
+        ${s && s.photo ? '<button type="button" id="rmphoto">Remover foto</button>' : ''}
+      </div><p class="mut" id="sm"></p>
+    </div>
+    <label class="full">Observações<textarea id="notes" rows="2">${v('notes')}</textarea></label>
+    <p class="err full" id="serr"></p>
+    <div class="row full"><button class="pri">Salvar</button>
+      <button type="button" onclick="document.querySelector('#dlg').close()">Cancelar</button>
+      ${s ? '<button type="button" class="del" id="del">Excluir</button>' : ''}
+      ${s ? '<button type="button" id="sell">Anunciar no marketplace</button>' : ''}</div>
+  </form>`;
+  dlg.showModal();
+  const findUrl = () => { const q = [$('#team').value, $('#season').value].join(' ').trim();
+    $('#find').href = q ? 'https://www.google.com/search?q=' +
+      encodeURIComponent('site:footballkitarchive.com ' + q) : 'https://www.footballkitarchive.com/pt/'; };
+  $('#team').oninput = $('#season').oninput = findUrl; findUrl();
+  $('#link').oninput = () => { const r = parseFka($('#link').value);
+    if (r) { $('#team').value = r.team; $('#season').value = r.season; $('#type').value = r.type;
+      $('#lm').textContent = 'Preenchido pelo link. Confira os acentos e detalhes.'; findUrl(); }
+    else $('#lm').textContent = $('#link').value ? 'Não consegui ler esse link. Preencha à mão.' : ''; };
+  const setPhoto = file => { const img = new Image();
+    img.onload = () => { const k = Math.min(1, 1100 / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      photoData = c.toDataURL('image/jpeg', .88); photoOrig = null;
+      $('#prev').src = photoData; $('#prev').hidden = false;
+      $('#std').hidden = $('#mock').hidden = false; $('#undo').hidden = true; };
+    img.src = URL.createObjectURL(file); };
+  $('#photo').onchange = e => e.target.files[0] && setPhoto(e.target.files[0]);
+  dlg.onpaste = e => { const f = [...e.clipboardData.files].find(x => x.type.startsWith('image/'));
+    if (f) { e.preventDefault(); setPhoto(f); } };
+  const process = mode => async () => {
+    $('#sm').textContent = 'Processando…';
+    try { const out = await cutoutPhoto($('#prev').src, mode);
+      if (!out) { $('#sm').textContent = 'Não consegui separar a camisa do fundo. Tente fundo liso de outra cor.'; return; }
+      photoOrig = { data: photoData, src: $('#prev').src };
+      photoData = out; $('#prev').src = out; $('#undo').hidden = false;
+      $('#sm').textContent = 'Confira o resultado. Só muda de vez quando você salvar.';
+    } catch { $('#sm').textContent = 'Não consegui processar essa foto.'; } };
+  $('#std').onclick = process('studio');
+  $('#mock').onclick = process('mockup');
+  $('#undo').onclick = () => { photoData = photoOrig.data; $('#prev').src = photoOrig.src;
+    $('#undo').hidden = true; };
+  const rm = $('#rmphoto'); if (rm) rm.onclick = () => { photoData = ''; $('#prev').hidden = true; };
+  const sell = $('#sell'); if (sell) sell.onclick = () => { dlg.close(); tab = 'market';
+    render().then(() => listingForm(null, s)); };
+  const del = $('#del'); if (del) del.onclick = async () => {
+    if (del.dataset.ok) { await api('/api/shirts/' + s.id, { method: 'DELETE' }); dlg.close(); render(); }
+    else { del.dataset.ok = 1; del.textContent = 'Confirmar exclusão'; } };
+  $('#sf').onsubmit = async e => { e.preventDefault();
+    const b = { team: $('#team').value, season: $('#season').value, type: $('#type').value,
+      brand: $('#brand').value, size: $('#size').value, player: $('#player').value,
+      number: $('#number').value, cond: $('#cond').value, status: $('#status').value,
+      notes: $('#notes').value, link: $('#link').value,
+      pricePaid: $('#pricePaid').value === '' ? null : +$('#pricePaid').value,
+      estValue: $('#estValue').value === '' ? null : +$('#estValue').value };
+    if (photoData !== null) b.photo = photoData;
+    try {
+      if (s) await api('/api/shirts/' + s.id, { method: 'PUT', body: b });
+      else { try { await api('/api/shirts', { method: 'POST', body: b }); }
+        catch (err) { if (err.data && err.data.error === 'duplicada' && confirm(err.message))
+          await api('/api/shirts', { method: 'POST', body: { ...b, force: true } }); else throw err; } }
+      dlg.close(); render();
+    } catch (err) { $('#serr').textContent = err.message; } };
+}
+// recorte client-side: remove fundo a partir das bordas e apresenta a camisa
+async function cutoutPhoto(src, mode) {
+  const img = new Image(); img.src = src; await img.decode();
+  const k = Math.min(1, 1000 / Math.max(img.naturalWidth, img.naturalHeight));
+  const W = Math.round(img.naturalWidth * k), H = Math.round(img.naturalHeight * k);
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d', { willReadFrequently: true });
+  x.drawImage(img, 0, 0, W, H);
+  const im = x.getImageData(0, 0, W, H), p = im.data, N = W * H;
+  for (const tol of [42, 70, 110]) {
+    const bg = new Uint8Array(N), q = new Int32Array(N), seed = new Int32Array(N);
+    let h = 0, t = 0;
+    const dist = (a, b) => Math.hypot(p[a*4]-p[b*4], p[a*4+1]-p[b*4+1], p[a*4+2]-p[b*4+2]);
+    const edge = [];
+    for (let i = 0; i < N; i++) { const X = i % W, Y = (i / W) | 0;
+      if (!X || !Y || X === W - 1 || Y === H - 1) edge.push(i); }
+    const med = [0, 1, 2].map(n => { const v = edge.map(i => p[i*4+n]).sort((a, b) => a - b);
+      return v[v.length >> 1]; });
+    const add = (i, s) => { bg[i] = 1; seed[i] = s; q[t++] = i; };
+    for (const i of edge) if (p[i*4+3] < 20 ||
+      Math.hypot(p[i*4]-med[0], p[i*4+1]-med[1], p[i*4+2]-med[2]) < 80) add(i, i);
+    while (h < t) { const i = q[h++], X = i % W;
+      for (const j of [X ? i-1 : -1, X < W-1 ? i+1 : -1, i-W, i+W]) {
+        if (j < 0 || j >= N || bg[j]) continue;
+        if (p[j*4+3] < 20 || (dist(j, seed[i]) < tol && dist(j, i) < 24)) add(j, seed[i]); } }
+    const lab = new Int32Array(N); let best = 0, size = 0, n = 0;
+    for (let s = 0; s < N; s++) { if (bg[s] || lab[s]) continue; n++;
+      let a = 0, b2 = 0; q[b2++] = s; lab[s] = n;
+      while (a < b2) { const i = q[a++], X = i % W;
+        for (const j of [X ? i-1 : -1, X < W-1 ? i+1 : -1, i-W, i+W])
+          if (j >= 0 && j < N && !bg[j] && !lab[j]) { lab[j] = n; q[b2++] = j; } }
+      if (b2 > size) { size = b2; best = n; } }
+    if (size < N * .08 || size > N * .92) continue;
+    let x0 = W, y0 = H, x1 = 0, y1 = 0;
+    const out = new ImageData(new Uint8ClampedArray(p), W, H);
+    for (let i = 0; i < N; i++) { if (lab[i] !== best) { out.data[i*4+3] = 0; continue; }
+      const X = i % W, Y = (i / W) | 0;
+      if (X < x0) x0 = X; if (X > x1) x1 = X; if (Y < y0) y0 = Y; if (Y > y1) y1 = Y; }
+    x.putImageData(out, 0, 0);
+    const o = document.createElement('canvas'); o.width = 1000; o.height = 1250;
+    const ox = o.getContext('2d');
+    if (mode === 'studio') { const g = ox.createRadialGradient(500, 520, 80, 500, 620, 900);
+      g.addColorStop(0, '#ffffff'); g.addColorStop(1, '#dfe4e1');
+      ox.fillStyle = g; ox.fillRect(0, 0, 1000, 1250); }
+    else { // mockup: fundo transparente xadrez
+      ox.fillStyle = '#fff'; ox.fillRect(0, 0, 1000, 1250); ox.fillStyle = '#d9d9d9';
+      for (let yy = 0; yy < 1250; yy += 40) for (let xx = (yy / 40 % 2) * 40; xx < 1000; xx += 80)
+        ox.fillRect(xx, yy, 40, 40); }
+    const cw = x1 - x0 + 1, ch = y1 - y0 + 1;
+    const z = Math.min(880 / cw, 1100 / ch), w = cw * z, hh = ch * z;
+    ox.shadowColor = 'rgba(0,0,0,.28)'; ox.shadowBlur = 40; ox.shadowOffsetY = 22;
+    ox.filter = 'saturate(1.06)';
+    ox.drawImage(c, x0, y0, cw, ch, (1000 - w) / 2, (1250 - hh) / 2, w, hh);
+    return o.toDataURL('image/jpeg', .9);
+  }
+  return null;
+}
+
+// ---------- marketplace ----------
+let mFilter = { q: '', size: '', mine: false };
+async function marketScreen() {
+  app.innerHTML = '<p class="mut">Carregando marketplace…</p>';
+  const r = await api('/api/listings'); listings = r.listings; myId = r.myId;
+  app.innerHTML = `<h1>Marketplace</h1>
+    <p class="mut">Camisas à venda entre colecionadores. A negociação é direto com o vendedor
+    pelo WhatsApp — nada é vendido nem pago dentro do app. Não pague adiantado sem conferir a camisa.</p>
+    <div class="bar"><input type="search" id="mq" placeholder="Buscar time, temporada" value="${esc(mFilter.q)}">
+      <select id="msize"><option value="">Todos os tamanhos</option>
+      ${['P','M','G','GG','XGG'].map(s => `<option ${mFilter.size === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+      <button id="mmine" class="${mFilter.mine ? 'pri' : ''}">Meus anúncios</button>
+      <button class="pri" id="newad">Anunciar camisa</button></div>
+    <div id="mgrid"></div>`;
+  const draw = () => {
+    const list = listings.filter(l => (!mFilter.mine || l.user_id === myId) &&
+      (!mFilter.size || l.size === mFilter.size) &&
+      norm([l.team, l.season, l.type, l.city].join(' ')).includes(norm(mFilter.q)));
+    $('#mgrid').innerHTML = list.length ? `<div class="grid">${list.map(l => `
+      <div class="item"><div class="pic">${l.photo ? `<img src="${esc(l.photo)}" alt="" loading="lazy">` : '👕'}</div>
+        <div class="info"><h3>${esc(l.team)}</h3>
+          <div>${esc([l.season, l.type].filter(Boolean).join(' · '))}</div>
+          <div class="mut">${esc([l.size && 'Tam. ' + l.size, l.cond, l.city].filter(Boolean).join(' · '))}</div>
+          <div><b>${money(l.price) || 'Preço a combinar'}</b></div>
+          <div class="mut">por ${esc(l.seller_name)}${l.seller_username ? ' @' + esc(l.seller_username) : ''}</div>
+          ${l.status !== 'ativo' ? `<span class="want ${l.status === 'vendido' ? 'sold' : 'paused'}">${esc(l.status)}</span>` : ''}
+          <div class="row" style="margin-top:8px">
+          ${l.user_id === myId
+            ? `<button onclick="editListing(${l.id})">Editar</button>
+               <button onclick="listingStatus(${l.id},'${l.status === 'ativo' ? 'pausado' : 'ativo'}')">${l.status === 'ativo' ? 'Pausar' : 'Reativar'}</button>
+               <button onclick="listingStatus(${l.id},'vendido')">Vendido</button>
+               <button class="del" onclick="deleteListing(${l.id})">Excluir</button>`
+            : `<a target="_blank" rel="noopener" href="https://wa.me/${esc(l.whatsapp)}?text=${encodeURIComponent(
+                `Oi! Vi seu anúncio no Acervo de camisas: ${l.team} ${l.season || ''} ${l.type || ''}. Ainda está disponível?`)}">
+               <button class="pri">Chamar no WhatsApp</button></a>`}
+          </div></div></div>`).join('')}</div>`
+      : `<div class="empty"><h2>Nenhum anúncio aqui ainda</h2>
+         <p class="mut">Seja o primeiro: toque em “Anunciar camisa”.</p></div>`;
+  };
+  draw();
+  $('#mq').oninput = e => { mFilter.q = e.target.value; draw(); };
+  $('#msize').onchange = e => { mFilter.size = e.target.value; draw(); };
+  $('#mmine').onclick = () => { mFilter.mine = !mFilter.mine; render(); };
+  $('#newad').onclick = () => listingForm();
+}
+window.listingStatus = async (id, status) => {
+  await api('/api/listings/' + id, { method: 'PATCH', body: { status } }); render(); };
+window.deleteListing = async id => { if (confirm('Excluir este anúncio?')) {
+  await api('/api/listings/' + id, { method: 'DELETE' }); render(); } };
+window.editListing = id => listingForm(listings.find(l => l.id === id));
+let adPhoto = null;
+function listingForm(l, fromShirt) {
+  adPhoto = null;
+  const src = l || fromShirt || {};
+  dlg.innerHTML = `<form id="lf"><h2 class="full">${l ? 'Editar anúncio' : 'Anunciar camisa'}</h2>
+    <label class="full">Time<input id="lteam" required value="${esc(src.team || '')}"></label>
+    <label>Temporada<input id="lseason" value="${esc(src.season || '')}"></label>
+    <label>Modelo<input id="ltype" value="${esc(src.type || '')}"></label>
+    <label>Tamanho<input id="lsize" value="${esc(src.size || '')}" placeholder="M"></label>
+    <label>Estado<input id="lcond" value="${esc(src.cond || '')}"></label>
+    <label>Preço pedido (R$)<input id="lprice" type="number" step="0.01" min="0"
+      value="${l && l.price != null ? l.price : ''}"></label>
+    <label>Cidade/UF<input id="lcity" value="${esc(l ? l.city : '')}" placeholder="Angra dos Reis/RJ"></label>
+    <label class="full">Seu WhatsApp (com DDD)<input id="lwhats" required inputmode="tel"
+      placeholder="5524999999999" value="${esc(l ? l.whatsapp : '')}"></label>
+    ${l ? '' : `<label class="full">Foto<input id="lphoto" type="file" accept="image/*"></label>
+    <img id="lprev" ${src.photo ? `src="${esc(src.photo)}"` : 'hidden'} style="max-height:220px;margin:auto;border-radius:10px">`}
+    <p class="mut full">A negociação e o pagamento são entre você e o comprador, fora do app. Sem taxa.</p>
+    <p class="err full" id="lerr"></p>
+    <div class="row full"><button class="pri">${l ? 'Salvar' : 'Publicar anúncio'}</button>
+      <button type="button" onclick="document.querySelector('#dlg').close()">Cancelar</button></div></form>`;
+  dlg.showModal();
+  const pf = $('#lphoto');
+  if (pf) pf.onchange = e => { const f = e.target.files[0]; if (!f) return;
+    const img = new Image(); img.onload = () => {
+      const k = Math.min(1, 1100 / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      adPhoto = c.toDataURL('image/jpeg', .88);
+      $('#lprev').src = adPhoto; $('#lprev').hidden = false; };
+    img.src = URL.createObjectURL(f); };
+  $('#lf').onsubmit = async e => { e.preventDefault();
+    const b = { team: $('#lteam').value, season: $('#lseason').value, type: $('#ltype').value,
+      size: $('#lsize').value, cond: $('#lcond').value,
+      price: $('#lprice').value === '' ? null : +$('#lprice').value,
+      city: $('#lcity').value, whatsapp: $('#lwhats').value };
+    if (!l) { if (adPhoto) b.photo = adPhoto; if (fromShirt) b.shirtId = fromShirt.id; }
+    try { await api(l ? '/api/listings/' + l.id : '/api/listings',
+        { method: l ? 'PUT' : 'POST', body: b });
+      dlg.close(); tab = 'market'; render();
+    } catch (err) { $('#lerr').textContent = err.message; } };
+}
+
+// ---------- seguindo / usuários ----------
+async function seguindoScreen() {
+  app.innerHTML = `<h1>Seguindo</h1>
+    <div class="bar"><input type="search" id="uq" placeholder="Procurar por nome, @usuário ou time"></div>
+    <div id="uresults"></div><h2>Camisas recentes de quem você segue</h2><div id="feed">
+    <p class="mut">Carregando…</p></div>`;
+  const search = async () => {
+    const r = await api('/api/users?q=' + encodeURIComponent($('#uq').value));
+    $('#uresults').innerHTML = r.users.filter(u => !u.isMe).map(u => personRow(u)).join('')
+      || '<p class="mut">Nenhum colecionador encontrado.</p>';
+  };
+  $('#uq').oninput = search; search();
+  const feed = (await api('/api/feed')).shirts;
+  $('#feed').innerHTML = feed.length
+    ? `<div class="grid">${feed.map(s => shirtCard(s, `openUser('${esc(s.owner_username)}')`)).join('')}</div>`
+    : '<div class="empty"><p class="mut">Siga outros colecionadores para acompanhar o acervo deles aqui.</p></div>';
+}
+const personRow = u => `<div class="person">${avatarHtml(u, true)}
+  <button class="grow" style="border:0;background:none;text-align:left;padding:0"
+    onclick="openUser('${esc(u.username)}')">
+    <b>${esc(u.name)}</b><br><span class="mut">@${esc(u.username || '')}
+    ${u.favoriteTeam ? ' · torce para o ' + esc(u.favoriteTeam) : ''} · ${u.followers} seguidores</span></button>
+  ${u.isMe ? '' : `<button class="${u.following ? '' : 'pri'}"
+    onclick="toggleFollow('${u.id}', ${u.following})">${u.following ? 'Seguindo' : 'Seguir'}</button>`}</div>`;
+window.toggleFollow = async (id, following) => {
+  await api('/api/follow/' + id, { method: following ? 'DELETE' : 'POST' });
+  const r = await api('/api/me'); me = r.user; render(); };
+window.openUser = username => { if (!username) return; viewUser = username; render(); };
+async function publicProfile(username) {
+  app.innerHTML = '<p class="mut">Carregando perfil…</p>';
+  try {
+    const r = await api('/api/users/' + encodeURIComponent(username));
+    const u = r.user;
+    app.innerHTML = `<p><button onclick="viewUser=null;render()">← Voltar</button></p>
+      <div class="card"><div class="row">${avatarHtml(u)}
+        <div><h1 style="font-size:1.5rem">${esc(u.name)}</h1>
+        <p class="mut">@${esc(u.username || '')}${u.favoriteTeam ? ' · torce para o ' + esc(u.favoriteTeam) : ''}</p>
+        <p class="mut">${u.followers} seguidores · ${u.following} seguindo</p></div>
+        ${u.isMe ? '' : `<button class="${u.following ? '' : 'pri'}"
+          onclick="toggleFollow('${u.id}', ${u.following})">${u.following ? 'Seguindo' : 'Seguir'}</button>`}
+      </div></div>
+      <h2>Acervo</h2>
+      ${r.shirts === null ? '<div class="empty"><p class="mut">Acervo privado. Siga para acompanhar, se o dono liberar para seguidores.</p></div>'
+        : r.shirts.length ? `<div class="grid">${r.shirts.map(s => shirtCard(s)).join('')}</div>`
+        : '<p class="mut">Nenhuma camisa cadastrada ainda.</p>'}
+      <h2>Seguidores</h2>${r.followersList.map(personRow).join('') || '<p class="mut">—</p>'}
+      <h2>Seguindo</h2>${r.followingList.map(personRow).join('') || '<p class="mut">—</p>'}`;
+  } catch (e) { app.innerHTML = `<div class="empty"><h2>${esc(e.message)}</h2>
+    <p><button onclick="viewUser=null;render()">Voltar</button></p></div>`; }
+}
+
+// ---------- perfil ----------
+async function perfilScreen() {
+  const [stats, mine] = await Promise.all([api('/api/stats'),
+    api('/api/users/' + encodeURIComponent(me.username)).catch(() => null)]);
+  app.innerHTML = `<h1>Perfil</h1>
+    <div class="card"><div class="row">${avatarHtml(me)}
+      <div><h2 style="margin:0">${esc(me.name)}</h2>
+      <p class="mut">@${esc(me.username || '')} · ${esc(me.email)}</p>
+      <p class="mut">${me.favoriteTeam ? 'Torce para o ' + esc(me.favoriteTeam) + ' · ' : ''}
+        ${me.followers} seguidores · ${me.following} seguindo</p>
+      <span class="badge">Plano Gratuito · tudo liberado</span></div></div>
+      <p class="mut">${stats.tenho} camisas · ${stats.quero} na lista de desejos ·
+        valor estimado ${money(stats.totalEst) || 'R$ 0'}</p></div>
+    <form id="pf" class="card" style="display:grid">
+      <h2 class="full">Editar perfil</h2>
+      <label class="full">Foto de perfil<input id="pavatar" type="file" accept="image/*"></label>
+      <label>Nome<input id="pname" value="${esc(me.name)}"></label>
+      <label>@usuário<input id="pusername" value="${esc(me.username || '')}"></label>
+      <label>Time que torce<input id="pteam" list="teams2" value="${esc(me.favoriteTeam || '')}"></label>
+      <datalist id="teams2">${['Flamengo','Corinthians','São Paulo','Palmeiras','Santos','Grêmio','Internacional','Atlético Mineiro','Cruzeiro','Botafogo','Fluminense','Vasco','Bahia','Fortaleza','Angra dos Reis EC','Borussia Dortmund','Real Madrid','Barcelona'].map(t => `<option value="${t}">`).join('')}</datalist>
+      <label>E-mail (não pode mudar)<input value="${esc(me.email)}" disabled></label>
+      <label>Privacidade do acervo<select id="pprivacy">
+        <option value="private" ${me.privacy === 'private' ? 'selected' : ''}>Privado (só eu)</option>
+        <option value="followers" ${me.privacy === 'followers' ? 'selected' : ''}>Só seguidores</option>
+        <option value="public" ${me.privacy === 'public' ? 'selected' : ''}>Público</option></select></label>
+      <p class="err full" id="perr"></p>
+      <div class="row full"><button class="pri">Salvar perfil</button>
+      ${me.avatar ? '<button type="button" id="rmavatar">Remover foto</button>' : ''}</div>
+    </form>
+    <form id="pwf" class="card" style="display:grid">
+      <h2 class="full">Trocar senha</h2>
+      <label>Senha atual<input id="pwcur" type="password" autocomplete="current-password"></label>
+      <label>Nova senha<input id="pwnext" type="password" minlength="6" autocomplete="new-password"></label>
+      <p class="err full" id="pwerr"></p>
+      <div class="row full"><button>Trocar senha</button></div>
+    </form>
+    ${mine ? `<h2>Seguidores</h2>${mine.followersList.map(personRow).join('') || '<p class="mut">—</p>'}
+    <h2>Seguindo</h2>${mine.followingList.map(personRow).join('') || '<p class="mut">—</p>'}` : ''}
+    <div class="card"><button class="del" id="logout" style="width:100%">Sair da conta</button></div>
+    <p class="mut center"><a href="#" id="terms">Termos de Uso</a> · <a href="#" id="privacy">Privacidade (LGPD)</a></p>`;
+  let avatarData;
+  $('#pavatar').onchange = e => { const f = e.target.files[0]; if (!f) return;
+    const img = new Image(); img.onload = () => {
+      const c = document.createElement('canvas'); c.width = c.height = 400;
+      const side = Math.min(img.width, img.height);
+      c.getContext('2d').drawImage(img, (img.width - side) / 2, (img.height - side) / 2,
+        side, side, 0, 0, 400, 400);
+      avatarData = c.toDataURL('image/jpeg', .88); };
+    img.src = URL.createObjectURL(f); };
+  const rm = $('#rmavatar'); if (rm) rm.onclick = async () => {
+    me = (await api('/api/me', { method: 'PATCH', body: { avatar: '' } })).user; render(); };
+  $('#pf').onsubmit = async e => { e.preventDefault();
+    const b = { name: $('#pname').value, username: $('#pusername').value,
+      favoriteTeam: $('#pteam').value, privacy: $('#pprivacy').value };
+    if (avatarData !== undefined) b.avatar = avatarData;
+    try { me = (await api('/api/me', { method: 'PATCH', body: b })).user; render(); }
+    catch (err) { $('#perr').textContent = err.message; } };
+  $('#pwf').onsubmit = async e => { e.preventDefault();
+    try { await api('/api/me/password', { method: 'POST',
+        body: { current: $('#pwcur').value, next: $('#pwnext').value } });
+      $('#pwerr').textContent = 'Senha trocada.'; e.target.reset();
+    } catch (err) { $('#pwerr').textContent = err.message; } };
+  $('#logout').onclick = async () => { await api('/api/logout', { method: 'POST' });
+    me = null; authScreen(); };
+  const legal = (title, text) => e => { e.preventDefault();
+    dlg.innerHTML = `<h2>${title}</h2><div>${text}</div>
+      <p class="row"><button class="pri" onclick="document.querySelector('#dlg').close()">Fechar</button></p>`;
+    dlg.showModal(); };
+  $('#terms').onclick = legal('Termos de Uso',
+    `<p>O Acervo de camisas é uma ferramenta gratuita para catalogar coleções, seguir colecionadores
+     e anunciar camisas. <b>Nenhuma venda acontece dentro do app</b>: negociação, pagamento e entrega
+     são combinados diretamente entre os usuários (ex.: WhatsApp), por conta e risco deles.</p>
+     <p>Não anuncie produtos falsificados como originais nem use fotos de terceiros sem autorização.
+     Contas que descumprirem podem ser removidas.</p>`);
+  $('#privacy').onclick = legal('Privacidade (LGPD)',
+    `<p>Guardamos apenas o necessário para o app funcionar: nome, e-mail, @usuário, time que torce,
+     foto de perfil e os dados das camisas/anúncios que você cadastra. Senhas ficam com hash, nunca em texto.</p>
+     <p>Seu e-mail não é exibido publicamente. Você controla a privacidade do acervo e pode excluir
+     suas camisas, anúncios e pedir a exclusão da conta a qualquer momento pelo contato do site.</p>`);
+}
+
+// ---------- início ----------
+function configScreen() {
+  menu.hidden = true;
+  app.innerHTML = `<div class="auth card"><h1>Acervo de camisas</h1>
+    <p>Falta só conectar o banco gratuito (Supabase) para o site funcionar.</p>
+    <ol style="text-align:left;line-height:1.7">
+      <li>Crie a conta e o projeto em <b>supabase.com</b></li>
+      <li>Rode o arquivo <b>supabase/schema.sql</b> no SQL Editor</li>
+      <li>Em <b>Project Settings → API</b>, copie a <b>Project URL</b> e a chave <b>anon public</b></li>
+      <li>Cole os dois valores em <b>public/config.js</b> e publique de novo</li>
+    </ol>
+    <p class="mut">Passo a passo completo no README do projeto. Nunca cole a chave service_role.</p></div>`;
+}
+(async () => {
+  const code = new URLSearchParams(location.search).get('colecao');
+  if (code) sharedView = code;
+  if (!sb) { // sem Supabase: só funciona com o servidor local Node
+    const probe = await fetch('/api/me').then(r => r.ok ? r.json() : null).catch(() => null);
+    if (!probe || !('user' in probe)) return configScreen();
+    me = probe.user; googleOn = !!probe.google;
+  } else {
+    const r = await api('/api/me').catch(() => ({ user: null, google: true }));
+    me = r.user; googleOn = true;
+  }
+  if (sharedView) { if (me) menu.hidden = false; return sharedScreen(); }
+  if (me) start(); else authScreen();
+})();

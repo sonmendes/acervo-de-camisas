@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Acervo de camisas</title>
+<meta name="description" content="Catálogo, marketplace e rede de colecionadores de camisas de futebol.">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0b6b43">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav id="menu" hidden>
+  <button data-tab="acervo">👕<span>Meu acervo</span></button>
+  <button data-tab="market">🛒<span>Marketplace</span></button>
+  <button data-tab="seguindo">👥<span>Seguindo</span></button>
+  <button data-tab="perfil">🙂<span>Perfil</span></button>
+</nav>
+<main id="app"><p class="mut center">Carregando…</p></main>
+<dialog id="dlg"></dialog>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
