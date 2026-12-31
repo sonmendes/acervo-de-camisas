@@ -156,7 +156,7 @@ async function sbApi(path, opts = {}) {
     const { shirts: mine } = await sbApi('/api/shirts');
     const byTeam = {}, byDecade = {};
     let totalPaid = 0, totalEst = 0;
-    for (const s of mine) {
+    for (const s of mine.filter(x => x.status !== 'quero')) {
       byTeam[s.team] = (byTeam[s.team] || 0) + 1;
       const y = parseInt(s.season, 10);
       if (y) { const d = Math.floor(y / 10) * 10 + 's'; byDecade[d] = (byDecade[d] || 0) + 1; }
