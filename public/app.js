@@ -4,13 +4,26 @@ const app = $('#app'), dlg = $('#dlg'), menu = $('#menu');
 let me = null, googleOn = false, tab = 'acervo', shirts = [], listings = [], myId = null;
 let viewUser = null, sharedView = null;
 if (localStorage.theme === 'dark') document.body.classList.add('dark');
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 const money = v => v == null || v === '' ? '' :
   Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+const publicLink = username => location.origin + '/@' + encodeURIComponent(username || '');
+async function copyText(text, btn) {
+  try { await navigator.clipboard.writeText(text); }
+  catch { const t = document.createElement('textarea'); t.value = text;
+    document.body.append(t); t.select(); document.execCommand('copy'); t.remove(); }
+  if (btn) { const old = btn.textContent; btn.textContent = 'Copiado!';
+    setTimeout(() => btn.textContent = old, 1600); }
+}
+async function shareLink(url, title) {
+  if (navigator.share) { try { await navigator.share({ title, url }); return; }
+    catch (e) { if (e && e.name === 'AbortError') return; } }
+  await copyText(url);
+}
 // Decodifica foto da galeria de forma robusta: createImageBitmap, depois
 // Image com object URL, depois FileReader (dataURL). Rejeita se nada ler
 // (ex.: HEIC em navegador sem suporte) para o formulário avisar o usuário.
@@ -172,7 +185,7 @@ async function sbApi(path, opts = {}) {
     const { data, error } = await sb.rpc('set_my_share', { p_on: !!b.on });
     if (error) throw sbErr(error);
     return { shareCode: data || '',
-      url: data ? location.origin + location.pathname + '?colecao=' + data : '' };
+      url: data ? location.origin + '/?colecao=' + data : '' };
   }
   if (seg[1] === 'shared') {
     const { data, error } = await sb.rpc('get_shared_collection', { p_code: seg[2] });
@@ -267,7 +280,17 @@ async function sbApi(path, opts = {}) {
     if (error) throw sbErr(error); return { ok: true };
   }
   if (seg[1] === 'users' && method === 'GET' && seg[2]) {
-    const u = await need();
+    const u = await sbUser();
+    if (!u) { // visitante sem login: só perfil público, via função segura no banco
+      const { data, error } = await sb.rpc('get_public_profile',
+        { p_username: decodeURIComponent(seg[2]).toLowerCase() });
+      if (error) throw new Error('Perfil público indisponível no momento. Faça login para ver.');
+      if (!data) throw new Error('Usuário não encontrado.');
+      return { user: sbMapUser(data.user, { followers: data.followers || 0,
+          following: data.following || 0, isMe: false, followingHim: false }),
+        shirts: data.shirts === null ? null : (data.shirts || []).map(sbMapShirt),
+        followersList: [], followingList: [] };
+    }
     const { data: p, error } = await sb.from('profiles')
       .select('id,name,username,favorite_team,avatar,privacy')
       .eq('username', decodeURIComponent(seg[2]).toLowerCase()).maybeSingle();
@@ -340,7 +363,7 @@ async function sbApi(path, opts = {}) {
   }
   if (path === '/api/import-starter' && method === 'POST') {
     const u = await need();
-    const starter = await (await fetch('seed-camisas.json')).json();
+    const starter = await (await fetch('/seed-camisas.json')).json();
     const { data: mine } = await sb.from('shirts').select('team,season,type').eq('user_id', u.id);
     const has = new Set((mine || []).map(s => norm(s.team) + '|' + s.season + '|' + s.type));
     const rows = starter.filter(s => !has.has(norm(s.team) + '|' + (s.season || '') + '|' + s.type))
@@ -411,7 +434,7 @@ function authScreen(mode = 'login') {
 // ---------- navegação ----------
 function start() {
   menu.hidden = false;
-  menu.querySelectorAll('button').forEach(b => b.onclick = () => { tab = b.dataset.tab; viewUser = null; render(); });
+  menu.querySelectorAll('button').forEach(b => b.onclick = () => { tab = b.dataset.tab; viewUser = null; history.replaceState(null, '', '/'); render(); });
   render();
 }
 function render() {
@@ -436,6 +459,7 @@ async function acervoScreen() {
       <button id="theme">${document.body.classList.contains('dark') ? 'Tema claro' : 'Tema escuro'}</button>
       <button id="stats">Estatísticas</button>
       <button id="share">Compartilhar</button>
+      <button id="card">Gerar card</button>
       <button class="pri" id="add">Adicionar camisa</button>
     </div>
     <div class="bar">
@@ -479,6 +503,7 @@ async function acervoScreen() {
     localStorage.theme = document.body.classList.contains('dark') ? 'dark' : 'light'; render(); };
   $('#stats').onclick = statsDialog;
   $('#share').onclick = shareDialog;
+  $('#card').onclick = cardDialog;
   $('#csv').onclick = exportCsv;
   $('#pdf').onclick = () => window.print();
 }
@@ -510,12 +535,25 @@ async function statsDialog() {
   dlg.showModal();
 }
 async function shareDialog() {
+  const link = publicLink(me.username);
   dlg.innerHTML = `<h2>Compartilhar coleção</h2>
+    <p class="mut">Seu link público (para a bio):<br>
+      <a href="${esc(link)}">${esc(link)}</a></p>
+    <p class="row"><button id="copypublic">Copiar link público</button>
+      <button id="sharepublic">Compartilhar</button>
+      <button id="card2">Gerar card</button></p>
+    <p class="mut">${me.privacy === 'public'
+      ? 'Seu acervo está público: quem abrir o link vê suas camisas sem precisar de conta.'
+      : 'Atenção: seu acervo não está público. Quem abrir o link só vê as camisas se você mudar a privacidade para “Público” no Perfil.'}</p>
+    <hr>
     <p class="mut">Quem tiver o link vê seu acervo (somente leitura), sem precisar de conta.</p>
     <p id="shareinfo">${me.shareCode ? 'Compartilhamento ativo.' : 'Compartilhamento desativado.'}</p>
     <div class="row"><button class="pri" id="sharebtn">${me.shareCode ? 'Desativar' : 'Ativar e gerar link'}</button>
     <button onclick="document.querySelector('#dlg').close()">Fechar</button></div>`;
   dlg.showModal();
+  $('#copypublic').onclick = e => copyText(link, e.target);
+  $('#sharepublic').onclick = () => shareLink(link, 'Acervo de camisas de ' + me.name);
+  $('#card2').onclick = cardDialog;
   $('#sharebtn').onclick = async () => {
     const r = await api('/api/me/share', { method: 'POST', body: { on: !me.shareCode } });
     me.shareCode = r.shareCode;
@@ -524,6 +562,129 @@ async function shareDialog() {
       : 'Compartilhamento desativado.';
     $('#sharebtn').textContent = r.url ? 'Desativar' : 'Ativar e gerar link';
     const c = $('#copy'); if (c) c.onclick = () => navigator.clipboard.writeText(r.url);
+  };
+}
+// ---------- card compartilhável da coleção (1080x1350) ----------
+function loadCardImage(src) {
+  return new Promise(resolve => {
+    if (!src) return resolve(null);
+    const img = new Image();
+    const timer = setTimeout(() => resolve(null), 8000);
+    img.crossOrigin = 'anonymous';
+    img.onload = () => { clearTimeout(timer); resolve(img); };
+    img.onerror = () => { clearTimeout(timer); resolve(null); };
+    img.src = src;
+  });
+}
+function roundRectPath(x, px, py, w, h, r) {
+  x.beginPath();
+  x.moveTo(px + r, py);
+  x.arcTo(px + w, py, px + w, py + h, r);
+  x.arcTo(px + w, py + h, px, py + h, r);
+  x.arcTo(px, py + h, px, py, r);
+  x.arcTo(px, py, px + w, py, r);
+  x.closePath();
+}
+function fitText(x, text, maxWidth) {
+  let t = String(text || '');
+  while (t.length > 1 && x.measureText(t).width > maxWidth) t = t.slice(0, -1);
+  return t === String(text || '') ? t : t.trimEnd() + '…';
+}
+async function makeCollectionCard() {
+  const list = (await api('/api/shirts')).shirts;
+  const tenho = list.filter(s => s.status !== 'quero');
+  const quero = list.length - tenho.length;
+  const picks = [...tenho.filter(s => s.photo), ...tenho.filter(s => !s.photo)].slice(0, 9);
+  const [avatar, ...photos] = await Promise.all([
+    loadCardImage(me.avatar), ...picks.map(s => loadCardImage(s.photo))]);
+  const W = 1080, H = 1350;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d');
+  const grad = x.createLinearGradient(0, 0, W, H);
+  grad.addColorStop(0, '#0b6b43'); grad.addColorStop(1, '#063d27');
+  x.fillStyle = grad; x.fillRect(0, 0, W, H);
+  x.fillStyle = 'rgba(242,194,48,.16)';
+  x.beginPath(); x.arc(W - 60, 40, 260, 0, Math.PI * 2); x.fill();
+  x.beginPath(); x.arc(30, H - 30, 220, 0, Math.PI * 2); x.fill();
+  x.textAlign = 'center'; x.fillStyle = '#f2c230';
+  x.font = '800 44px system-ui, sans-serif';
+  x.fillText('ACERVO DE CAMISAS', W / 2, 92);
+  // avatar ou inicial
+  const cx = W / 2, cy = 205, r = 72;
+  x.save(); x.beginPath(); x.arc(cx, cy, r, 0, Math.PI * 2); x.clip();
+  if (avatar) {
+    const side = Math.min(avatar.width, avatar.height);
+    x.drawImage(avatar, (avatar.width - side) / 2, (avatar.height - side) / 2,
+      side, side, cx - r, cy - r, r * 2, r * 2);
+  } else {
+    x.fillStyle = '#ffffff'; x.fillRect(cx - r, cy - r, r * 2, r * 2);
+    x.fillStyle = '#0b6b43'; x.font = '800 76px system-ui, sans-serif';
+    x.textBaseline = 'middle';
+    x.fillText((me.name || '?').trim().charAt(0).toUpperCase(), cx, cy + 4);
+    x.textBaseline = 'alphabetic';
+  }
+  x.restore();
+  x.strokeStyle = '#f2c230'; x.lineWidth = 6;
+  x.beginPath(); x.arc(cx, cy, r, 0, Math.PI * 2); x.stroke();
+  x.fillStyle = '#ffffff'; x.font = '800 58px system-ui, sans-serif';
+  x.fillText(fitText(x, me.name, W - 140), W / 2, 345);
+  x.fillStyle = '#cfe8da'; x.font = '600 40px system-ui, sans-serif';
+  x.fillText('@' + (me.username || ''), W / 2, 400);
+  // grade 3x3
+  const gap = 18, gx = 70, gy = 445, cell = (W - gx * 2 - gap * 2) / 3, cellH = 225;
+  for (let i = 0; i < 9; i++) {
+    const px = gx + (i % 3) * (cell + gap), py = gy + Math.floor(i / 3) * (cellH + gap);
+    x.save(); roundRectPath(x, px, py, cell, cellH, 22); x.clip();
+    const img = photos[i];
+    if (img) {
+      const k = Math.max(cell / img.width, cellH / img.height);
+      const w = img.width * k, h = img.height * k;
+      x.drawImage(img, px + (cell - w) / 2, py + (cellH - h) / 2, w, h);
+    } else {
+      x.fillStyle = 'rgba(255,255,255,.14)'; x.fillRect(px, py, cell, cellH);
+      x.fillStyle = '#ffffff'; x.font = '800 54px system-ui, sans-serif';
+      x.textBaseline = 'middle';
+      x.fillText(picks[i] ? fitText(x, picks[i].team, cell - 30) : '👕',
+        px + cell / 2, py + cellH / 2);
+      x.textBaseline = 'alphabetic';
+    }
+    x.restore();
+  }
+  x.fillStyle = '#ffffff'; x.font = '800 46px system-ui, sans-serif';
+  x.fillText(`${tenho.length} camisa${tenho.length === 1 ? '' : 's'} · ${quero} na lista de desejos`, W / 2, 1215);
+  x.fillStyle = '#f2c230'; x.font = '700 40px system-ui, sans-serif';
+  x.fillText(fitText(x, publicLink(me.username).replace(/^https?:\/\//, ''), W - 120), W / 2, 1285);
+  const blob = await new Promise(res => c.toBlob(res, 'image/png'));
+  if (!blob) throw new Error('Não consegui gerar o card neste navegador.');
+  return blob;
+}
+async function cardDialog() {
+  dlg.innerHTML = `<h2>Card da coleção</h2>
+    <p class="mut">Gerando imagem 1080×1350 para story/feed…</p>`;
+  dlg.showModal();
+  let blob;
+  try { blob = await makeCollectionCard(); }
+  catch (e) { dlg.innerHTML = `<h2>Card da coleção</h2><p class="err">${esc(e.message)}</p>
+    <p class="row"><button class="pri" onclick="document.querySelector('#dlg').close()">Fechar</button></p>`; return; }
+  const url = URL.createObjectURL(blob);
+  const file = new File([blob], 'acervo-' + (me.username || 'camisas') + '.png', { type: 'image/png' });
+  dlg.innerHTML = `<h2>Card da coleção</h2>
+    <img class="cardprev" src="${url}" alt="Card da sua coleção">
+    <p class="mut center">${esc(publicLink(me.username))}</p>
+    <div class="row" style="justify-content:center">
+      <button class="pri" id="cardshare">Compartilhar</button>
+      <button id="carddown">Baixar imagem</button>
+      <button onclick="document.querySelector('#dlg').close()">Fechar</button></div>`;
+  const download = () => { const a = document.createElement('a');
+    a.href = url; a.download = file.name; a.click(); };
+  $('#carddown').onclick = download;
+  $('#cardshare').onclick = async () => {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: 'Meu acervo de camisas',
+        text: 'Veja meu acervo: ' + publicLink(me.username) }); return; }
+      catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+    download();
   };
 }
 async function sharedScreen() {
@@ -845,22 +1006,23 @@ async function publicProfile(username) {
   try {
     const r = await api('/api/users/' + encodeURIComponent(username));
     const u = r.user;
-    app.innerHTML = `<p><button onclick="viewUser=null;render()">← Voltar</button></p>
+    app.innerHTML = `<p><button onclick="${me ? 'viewUser=null;history.replaceState(null,\'\',\'/\');render()' : "location.href='/'"}">${me ? '← Voltar' : 'Acervo de camisas'}</button></p>
       <div class="card"><div class="row">${avatarHtml(u)}
         <div><h1 style="font-size:1.5rem">${esc(u.name)}</h1>
         <p class="mut">@${esc(u.username || '')}${u.favoriteTeam ? ' · torce para o ' + esc(u.favoriteTeam) : ''}</p>
         <p class="mut">${u.followers} seguidores · ${u.following} seguindo</p></div>
-        ${u.isMe ? '' : `<button class="${u.following ? '' : 'pri'}"
-          onclick="toggleFollow('${u.id}', ${u.following})">${u.following ? 'Seguindo' : 'Seguir'}</button>`}
+        ${u.isMe ? '' : me ? `<button class="${u.following ? '' : 'pri'}"
+          onclick="toggleFollow('${u.id}', ${u.following})">${u.following ? 'Seguindo' : 'Seguir'}</button>`
+          : '<button class="pri" onclick="location.href=\'/\'">Criar minha conta grátis</button>'}
       </div></div>
       <h2>Acervo</h2>
       ${r.shirts === null ? '<div class="empty"><p class="mut">Acervo privado. Siga para acompanhar, se o dono liberar para seguidores.</p></div>'
         : r.shirts.length ? `<div class="grid">${r.shirts.map(s => shirtCard(s)).join('')}</div>`
         : '<p class="mut">Nenhuma camisa cadastrada ainda.</p>'}
-      <h2>Seguidores</h2>${r.followersList.map(personRow).join('') || '<p class="mut">—</p>'}
-      <h2>Seguindo</h2>${r.followingList.map(personRow).join('') || '<p class="mut">—</p>'}`;
+      ${me ? `<h2>Seguidores</h2>${r.followersList.map(personRow).join('') || '<p class="mut">—</p>'}
+      <h2>Seguindo</h2>${r.followingList.map(personRow).join('') || '<p class="mut">—</p>'}` : ''}`;
   } catch (e) { app.innerHTML = `<div class="empty"><h2>${esc(e.message)}</h2>
-    <p><button onclick="viewUser=null;render()">Voltar</button></p></div>`; }
+    <p><button class="pri" onclick="location.href='/'">Ir para o Acervo de camisas</button></p></div>`; }
 }
 
 // ---------- perfil ----------
@@ -875,7 +1037,11 @@ async function perfilScreen() {
         ${me.followers} seguidores · ${me.following} seguindo</p>
       <span class="badge">Plano Gratuito · tudo liberado</span></div></div>
       <p class="mut">${stats.tenho} camisas · ${stats.quero} na lista de desejos ·
-        valor estimado ${money(stats.totalEst) || 'R$ 0'}</p></div>
+        valor estimado ${money(stats.totalEst) || 'R$ 0'}</p>
+      <p class="mut">Link público: <a href="${esc(publicLink(me.username))}">${esc(publicLink(me.username))}</a></p>
+      <div class="row"><button type="button" id="copypublic">Copiar link</button>
+        <button type="button" id="sharepublic">Compartilhar link</button>
+        <button type="button" class="pri" id="card">Gerar card da coleção</button></div></div>
     <form id="pf" class="card" style="display:grid">
       <h2 class="full">Editar perfil</h2>
       <label class="full">Foto de perfil<input id="pavatar" type="file" accept="image/*,.heic,.heif"></label>
@@ -903,6 +1069,9 @@ async function perfilScreen() {
     <h2>Seguindo</h2>${mine.followingList.map(personRow).join('') || '<p class="mut">—</p>'}` : ''}
     <div class="card"><button class="del" id="logout" style="width:100%">Sair da conta</button></div>
     <p class="mut center"><a href="#" id="terms">Termos de Uso</a> · <a href="#" id="privacy">Privacidade (LGPD)</a></p>`;
+  $('#copypublic').onclick = e => copyText(publicLink(me.username), e.target);
+  $('#sharepublic').onclick = () => shareLink(publicLink(me.username), 'Acervo de camisas de ' + me.name);
+  $('#card').onclick = cardDialog;
   let avatarData;
   $('#pavatar').onchange = async e => { const f = e.target.files[0]; if (!f) return;
     try { const img = await decodePhoto(f);
@@ -961,6 +1130,9 @@ function configScreen() {
 (async () => {
   const code = new URLSearchParams(location.search).get('colecao');
   if (code) sharedView = code;
+  const route = location.pathname.match(/^\/@([^/]+)\/?$/);
+  if (route && !sharedView) { try { viewUser = decodeURIComponent(route[1]).toLowerCase(); }
+    catch { viewUser = route[1].toLowerCase(); } }
   if (!sb) { // sem Supabase: só funciona com o servidor local Node
     const probe = await fetch('/api/me').then(r => r.ok ? r.json() : null).catch(() => null);
     if (!probe || !('user' in probe)) return configScreen();
@@ -970,5 +1142,10 @@ function configScreen() {
     me = r.user; googleOn = true;
   }
   if (sharedView) { if (me) menu.hidden = false; return sharedScreen(); }
+  if (viewUser) { if (me) { menu.hidden = false;
+      menu.querySelectorAll('button').forEach(b => b.onclick = () => {
+        tab = b.dataset.tab; viewUser = null; history.replaceState(null, '', '/'); render(); }); }
+    else menu.hidden = true;
+    return publicProfile(viewUser); }
   if (me) start(); else authScreen();
 })();

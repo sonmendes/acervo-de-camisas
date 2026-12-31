@@ -51,3 +51,4 @@ border-radius:12px;padding:10px 14px;margin:8px 0;width:100%;text-align:left}
 .statgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
 .stat{background:var(--bg);border-radius:10px;padding:12px}.stat b{font-size:1.4rem;display:block}
 @media print{#menu,.bar,button{display:none!important}body{background:#fff}}
+.cardprev{display:block;width:min(100%,420px);margin:10px auto;border-radius:14px}
