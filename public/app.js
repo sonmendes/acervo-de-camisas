@@ -18,6 +18,14 @@ const PHOTO_ERR = 'Não consegui ler essa foto. Tente outra ou uma captura de te
 function loadImg(src) { return new Promise((ok, bad) => { const img = new Image();
   img.onload = () => ok(img); img.onerror = bad; img.src = src; }); }
 async function decodePhoto(file) {
+  // HEIC/HEIF (Samsung/iPhone): converte para JPEG no navegador com heic2any
+  if (/heic|heif/i.test(file.type || '') || /\.hei[cf]$/i.test(file.name || '')) {
+    if (!window.heic2any) await new Promise((ok, bad) => { const sc = document.createElement('script');
+      sc.src = 'https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js';
+      sc.onload = ok; sc.onerror = bad; document.head.append(sc); });
+    const blob = await window.heic2any({ blob: file, toType: 'image/jpeg', quality: .9 });
+    file = Array.isArray(blob) ? blob[0] : blob;
+  }
   if (window.createImageBitmap) {
     try { return await createImageBitmap(file); } catch { /* tenta o próximo */ }
   }
@@ -588,7 +596,7 @@ function shirtForm(s) {
     <label>Preço pago (R$)<input id="pricePaid" type="number" step="0.01" min="0" value="${s && s.price_paid != null ? s.price_paid : ''}"></label>
     <label>Valor estimado (R$)<input id="estValue" type="number" step="0.01" min="0" value="${s && s.est_value != null ? s.est_value : ''}"></label>
     <div class="full">
-      <label>Foto da camisa<input id="photo" type="file" accept="image/*"></label>
+      <label>Foto da camisa<input id="photo" type="file" accept="image/*,.heic,.heif"></label>
       <div id="paste" contenteditable="true">Ou cole a foto aqui (segurar e Colar)</div>
       <img id="prev" alt="Foto escolhida" ${s && s.photo ? `src="${esc(s.photo)}"` : 'hidden'}>
       <div class="row">
@@ -780,7 +788,7 @@ function listingForm(l, fromShirt) {
     <label>Cidade/UF<input id="lcity" value="${esc(l ? l.city : '')}" placeholder="Angra dos Reis/RJ"></label>
     <label class="full">Seu WhatsApp (com DDD)<input id="lwhats" required inputmode="tel"
       placeholder="5524999999999" value="${esc(l ? l.whatsapp : '')}"></label>
-    ${l ? '' : `<label class="full">Foto<input id="lphoto" type="file" accept="image/*"></label>
+    ${l ? '' : `<label class="full">Foto<input id="lphoto" type="file" accept="image/*,.heic,.heif"></label>
     <img id="lprev" ${src.photo ? `src="${esc(src.photo)}"` : 'hidden'} style="max-height:220px;margin:auto;border-radius:10px">`}
     <p class="mut full">A negociação e o pagamento são entre você e o comprador, fora do app. Sem taxa.</p>
     <p class="err full" id="lerr"></p>
@@ -870,7 +878,7 @@ async function perfilScreen() {
         valor estimado ${money(stats.totalEst) || 'R$ 0'}</p></div>
     <form id="pf" class="card" style="display:grid">
       <h2 class="full">Editar perfil</h2>
-      <label class="full">Foto de perfil<input id="pavatar" type="file" accept="image/*"></label>
+      <label class="full">Foto de perfil<input id="pavatar" type="file" accept="image/*,.heic,.heif"></label>
       <label>Nome<input id="pname" value="${esc(me.name)}"></label>
       <label>@usuário<input id="pusername" value="${esc(me.username || '')}"></label>
       <label>Time que torce<input id="pteam" list="teams2" value="${esc(me.favoriteTeam || '')}"></label>
