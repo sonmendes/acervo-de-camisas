@@ -56,3 +56,15 @@ border-radius:12px;padding:10px 14px;margin:8px 0;width:100%;text-align:left}
 .logo.sm{width:min(190px,55vw);margin:4px 0 6px}
 .card.aviso{border:2px solid var(--tag);margin:12px 0 4px}
 .card.aviso p{margin:.3em 0}
+#menu button{position:relative}
+.nbadge{position:absolute;top:4px;right:calc(50% - 24px);background:#c81e1e;color:#fff;
+border-radius:999px;min-width:18px;height:18px;padding:0 5px;font-size:.7rem;
+font-weight:700;display:grid;place-items:center;line-height:1}
+.nbadge[hidden]{display:none}
+@media(max-width:480px){#menu button{font-size:.72rem;padding:8px 2px}}
+.notif{display:flex;gap:12px;align-items:center;width:100%;text-align:left;
+background:var(--card);border:1px solid var(--line);border-radius:12px;
+padding:10px 14px;margin:8px 0;font-weight:400}
+.notif.nova{border-color:var(--acc);box-shadow:inset 3px 0 0 var(--acc)}
+.notif .grow{flex:1;min-width:0}
+.notif time{color:var(--mut);font-size:.85rem;white-space:nowrap}

@@ -351,6 +351,33 @@ async function sbApi(path, opts = {}) {
     }
     return { ok: true };
   }
+  if (path === '/api/notifications' && method === 'GET') {
+    const u = await need();
+    const { data, error } = await sb.from('notifications')
+      .select('id,type,payload,read_at,created_at,actor:profiles!notifications_actor_id_fkey(name,username,avatar)')
+      .eq('user_id', u.id).order('created_at', { ascending: false }).limit(50);
+    if (error) throw sbErr(error);
+    return { notifications: (data || []).map(n => ({ id: n.id, type: n.type,
+      payload: n.payload || {}, read_at: n.read_at, created_at: n.created_at,
+      actor: n.actor ? { name: n.actor.name, username: n.actor.username,
+        avatar: n.actor.avatar } : null })) };
+  }
+  if (path === '/api/notifications/unread') {
+    const u = await need();
+    const { count, error } = await sb.from('notifications')
+      .select('*', { count: 'exact', head: true })
+      .eq('user_id', u.id).is('read_at', null);
+    if (error) throw sbErr(error);
+    return { unread: count || 0 };
+  }
+  if (path === '/api/notifications/read' && method === 'POST') {
+    const u = await need();
+    const { error } = await sb.from('notifications')
+      .update({ read_at: new Date().toISOString() })
+      .eq('user_id', u.id).is('read_at', null);
+    if (error) throw sbErr(error);
+    return { ok: true };
+  }
   if (path === '/api/feed') {
     const u = await need();
     const { data: fol } = await sb.from('follows').select('following_id').eq('follower_id', u.id);
@@ -435,16 +462,79 @@ function authScreen(mode = 'login') {
 }
 
 // ---------- navegação ----------
+function setupMenu() {
+  // aba de notificações (sino + badge de não lidas), antes do Perfil
+  if (!menu.querySelector('[data-tab="notificacoes"]')) {
+    const btn = document.createElement('button');
+    btn.dataset.tab = 'notificacoes';
+    btn.innerHTML = '🔔<span class="nbadge" id="nbadge" hidden></span><span>Notificações</span>';
+    menu.insertBefore(btn, menu.querySelector('[data-tab="perfil"]'));
+  }
+  menu.querySelectorAll('button').forEach(b => b.onclick = () => {
+    tab = b.dataset.tab; viewUser = null; history.replaceState(null, '', '/'); render(); });
+}
 function start() {
   menu.hidden = false;
-  menu.querySelectorAll('button').forEach(b => b.onclick = () => { tab = b.dataset.tab; viewUser = null; history.replaceState(null, '', '/'); render(); });
+  setupMenu();
   render();
 }
 function render() {
   menu.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab && !viewUser));
+  if (tab !== 'notificacoes') refreshNotifBadge(); // poll leve ao trocar de aba
   if (sharedView) return sharedScreen();
   if (viewUser) return publicProfile(viewUser);
-  ({ acervo: acervoScreen, market: marketScreen, seguindo: seguindoScreen, perfil: perfilScreen })[tab]();
+  ({ acervo: acervoScreen, market: marketScreen, seguindo: seguindoScreen,
+     notificacoes: notificacoesScreen, perfil: perfilScreen })[tab]();
+}
+
+// ---------- notificações ----------
+let notifUnread = 0;
+function setNotifBadge(n) {
+  notifUnread = n;
+  const b = $('#nbadge'); if (!b) return;
+  b.hidden = !n; b.textContent = n > 99 ? '99+' : n;
+}
+async function refreshNotifBadge() {
+  if (!sb || !me) return;
+  try { setNotifBadge((await api('/api/notifications/unread')).unread || 0); }
+  catch { /* tabela ainda não criada ou sem rede: badge fica como está */ }
+}
+function relTime(iso) {
+  const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+  if (s < 60) return 'agora mesmo';
+  if (s < 3600) { const m = Math.floor(s / 60); return `há ${m} min`; }
+  if (s < 86400) { const h = Math.floor(s / 3600); return `há ${h} h`; }
+  if (s < 604800) { const d = Math.floor(s / 86400); return `há ${d} dia${d === 1 ? '' : 's'}`; }
+  return new Date(iso).toLocaleDateString('pt-BR');
+}
+function notifText(n) {
+  const who = n.actor ? `<b>${esc(n.actor.name)}</b>` : 'Alguém';
+  if (n.type === 'follow') return `${who} começou a te seguir`;
+  // tipos futuros (camisa nova, anúncio da lista de desejos…) entram aqui
+  return esc((n.payload && n.payload.text) || 'Nova notificação');
+}
+async function notificacoesScreen() {
+  app.innerHTML = '<h1>Notificações</h1><p class="mut">Carregando…</p>';
+  if (!sb) { app.innerHTML = `<h1>Notificações</h1>
+    <div class="empty"><p class="mut">Disponível na versão online do app.</p></div>`; return; }
+  let list;
+  try { list = (await api('/api/notifications')).notifications; }
+  catch (e) { app.innerHTML = `<h1>Notificações</h1>
+    <div class="empty"><p class="mut">${esc(e.message)}</p></div>`; return; }
+  app.innerHTML = `<h1>Notificações</h1>` + (list.length ? list.map(n => `
+    <button class="notif${n.read_at ? '' : ' nova'}"
+      ${n.actor && n.actor.username ? `onclick="openUser('${esc(n.actor.username)}')"` : ''}>
+      ${avatarHtml(n.actor, true)}
+      <span class="grow">${notifText(n)}
+        ${n.actor && n.actor.username ? `<br><span class="mut">@${esc(n.actor.username)}</span>` : ''}</span>
+      <time>${relTime(n.created_at)}</time>
+    </button>`).join('')
+    : `<div class="empty"><h2>Nenhuma notificação ainda 🔔</h2>
+       <p class="mut">Quando alguém começar a te seguir, aparece aqui.</p></div>`);
+  // abrir a aba marca tudo como lido (as novas continuam destacadas nesta visita)
+  if (list.some(n => !n.read_at))
+    api('/api/notifications/read', { method: 'POST' })
+      .then(() => setNotifBadge(0)).catch(() => {});
 }
 
 // ---------- meu acervo ----------
@@ -1259,7 +1349,7 @@ async function perfilScreen() {
       $('#pwerr').textContent = 'Senha trocada.'; e.target.reset();
     } catch (err) { $('#pwerr').textContent = err.message; } };
   $('#logout').onclick = async () => { await api('/api/logout', { method: 'POST' });
-    me = null; privBannerOff = false; authScreen(); };
+    me = null; privBannerOff = false; setNotifBadge(0); authScreen(); };
   const legal = (title, text) => e => { e.preventDefault();
     dlg.innerHTML = `<h2>${title}</h2><div>${text}</div>
       <p class="row"><button class="pri" onclick="document.querySelector('#dlg').close()">Fechar</button></p>`;
@@ -1304,10 +1394,9 @@ function configScreen() {
     const r = await api('/api/me').catch(() => ({ user: null, google: true }));
     me = r.user; googleOn = true;
   }
-  if (sharedView) { if (me) menu.hidden = false; return sharedScreen(); }
-  if (viewUser) { if (me) { menu.hidden = false;
-      menu.querySelectorAll('button').forEach(b => b.onclick = () => {
-        tab = b.dataset.tab; viewUser = null; history.replaceState(null, '', '/'); render(); }); }
+  if (sharedView) { if (me) { menu.hidden = false; setupMenu(); refreshNotifBadge(); }
+    return sharedScreen(); }
+  if (viewUser) { if (me) { menu.hidden = false; setupMenu(); refreshNotifBadge(); }
     else menu.hidden = true;
     return publicProfile(viewUser); }
   if (me) start(); else authScreen();
