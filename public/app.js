@@ -227,6 +227,11 @@ async function sbApi(path, opts = {}) {
       brand: b.brand || '', size: b.size || '', player: b.player || '', number: b.number || '',
       cond: b.cond || '', status: b.status || 'tenho', notes: b.notes || '', link: b.link || '',
       price_paid: b.pricePaid ?? null, est_value: b.estValue ?? null };
+    if (b.curiosidades !== undefined) {
+      if (String(b.curiosidades).length > 2000)
+        throw new Error('Curiosidades muito longas (máx. 2000 caracteres).');
+      row.curiosidades = String(b.curiosidades || '');
+    }
     if (b.photo !== undefined) row.photo = await sbUpload(b.photo);
     if (method === 'POST') {
       if (!b.force) {
@@ -431,6 +436,45 @@ async function sbApi(path, opts = {}) {
         body: c.body, created_at: c.created_at,
         author: c.author ? { name: c.author.name, username: c.author.username,
           avatar: c.author.avatar } : null })) };
+  }
+  if (seg[1] === 'shirt-photos' && seg[2]) {
+    const u = await need();
+    if (method === 'GET') { // seg[2] = id da camisa; RLS filtra as invisíveis
+      const { data, error } = await sb.from('shirt_photos')
+        .select('id,shirt_id,user_id,kind,photo,caption,created_at')
+        .eq('shirt_id', seg[2]).order('created_at');
+      if (error) throw sbErr(error);
+      return { photos: data || [] };
+    }
+    if (method === 'POST') { // seg[2] = id da camisa (só o dono adiciona)
+      const kind = b.kind === 'jogador' ? 'jogador' : b.kind === 'uso' ? 'uso' : '';
+      if (!kind) throw new Error('Tipo de foto inválido.');
+      const caption = String(b.caption || '').trim();
+      if (caption.length > 120) throw new Error('Legenda muito longa (máx. 120 caracteres).');
+      if (kind === 'jogador' && !caption)
+        throw new Error('Informe o nome do jogador na legenda.');
+      if (!b.photo) throw new Error('Escolha uma foto.');
+      const { data: shirt } = await sb.from('shirts').select('id')
+        .eq('id', seg[2]).eq('user_id', u.id).maybeSingle();
+      if (!shirt) throw new Error('Só o dono da camisa pode adicionar fotos.');
+      const { count } = await sb.from('shirt_photos')
+        .select('*', { count: 'exact', head: true })
+        .eq('shirt_id', seg[2]).eq('kind', kind);
+      if ((count || 0) >= 12)
+        throw new Error('Limite de 12 fotos por seção nesta camisa.');
+      const photo = await sbUpload(b.photo);
+      const { data, error } = await sb.from('shirt_photos')
+        .insert({ shirt_id: seg[2], user_id: u.id, kind, photo, caption })
+        .select().single();
+      if (error) throw sbErr(error);
+      return { photo: data };
+    }
+    if (method === 'DELETE') { // seg[2] = id da foto
+      const { error } = await sb.from('shirt_photos').delete()
+        .eq('id', seg[2]).eq('user_id', u.id);
+      if (error) throw sbErr(error);
+      return { ok: true };
+    }
   }
   if (seg[1] === 'like' && seg[2]) {
     const u = await need();
@@ -711,12 +755,71 @@ window.openShirt = id => { const s = shirts.find(x => x.id === id);
 let postToken = 0;
 function sellShirt(s) { dlg.close(); tab = 'market';
   render().then(() => listingForm(null, s)); }
+// ---------- história da camisa (fotos usando, jogadores, curiosidades) ----------
+const HISTORY_LIMIT = 12;
+const historyPhotoHtml = (p, own) => `<figure class="histitem">
+    <button type="button" class="histpic" data-histphoto="${p.id}"
+      aria-label="Ampliar foto${p.caption ? ': ' + esc(p.caption) : ''}">
+      <img src="${esc(p.photo)}" alt="${esc(p.caption || 'Foto da história da camisa')}" loading="lazy"></button>
+    ${p.caption ? `<figcaption>${esc(p.caption)}</figcaption>` : ''}
+    ${own ? `<button type="button" class="histdel" data-histdel="${p.id}"
+      title="Apagar foto" aria-label="Apagar foto">✕</button>` : ''}
+  </figure>`;
+function historySectionHtml(kind, photos, own) {
+  const mine = (photos || []).filter(p => p.kind === kind);
+  if (!own && !mine.length) return ''; // visitante não vê seção vazia
+  const title = kind === 'uso' ? (own ? 'Eu usando' : 'Usando a camisa')
+    : 'Jogadores notáveis';
+  const addLabel = kind === 'uso' ? 'Adicionar foto usando a camisa'
+    : 'Adicionar jogador notável';
+  const invite = kind === 'uso'
+    ? 'Mostre você vestindo essa camisa: no estádio, no jogo, na viagem…'
+    : 'Quem marcou época usando esse modelo? Adicione a foto com o nome.';
+  const captionPh = kind === 'uso' ? 'Legenda (opcional): estádio, jogo, viagem…'
+    : 'Nome do jogador (ex.: Zico, 1981)';
+  return `<section class="histsec" data-histsec="${kind}">
+    <h4>${title}${mine.length ? ` <span class="mut">(${mine.length})</span>` : ''}</h4>
+    ${mine.length ? `<div class="histgrid">${mine.map(p => historyPhotoHtml(p, own)).join('')}</div>`
+      : `<p class="mut histinvite">${invite}</p>`}
+    ${own ? (mine.length >= HISTORY_LIMIT
+      ? `<p class="mut histlimit">Limite de ${HISTORY_LIMIT} fotos nesta seção.</p>`
+      : `<div class="histadd">
+          <button type="button" class="histaddbtn" data-histadd="${kind}">＋ ${addLabel}</button>
+          <form class="histform" data-histform="${kind}" hidden>
+            <label>Foto<input type="file" accept="image/*,.heic,.heif"></label>
+            <img class="histprev" alt="Foto escolhida" hidden>
+            <input name="caption" maxlength="120" placeholder="${captionPh}" autocomplete="off">
+            <div class="row"><button class="pri">Salvar foto</button>
+              <button type="button" class="histcancel">Cancelar</button></div>
+            <p class="err histerr"></p>
+          </form></div>`) : ''}
+  </section>`;
+}
+// photos === null: ainda carregando (curiosidades já aparecem, vêm da camisa)
+function historyHtml(s, photos, own) {
+  const cur = String(s.curiosidades || '').trim();
+  const curHtml = (cur || own) ? `<section class="histsec">
+      <h4>Curiosidades</h4>
+      ${cur ? `<p class="histcur">${esc(cur)}</p>`
+        : '<p class="mut histinvite">Conte a história desse modelo: ano, título, um jogo marcante…</p>'}
+      ${own ? `<button type="button" class="histaddbtn" id="histcurbtn">${cur
+        ? 'Editar curiosidades' : '＋ Adicionar curiosidades'}</button>` : ''}
+    </section>` : '';
+  if (photos === null)
+    return `<div class="history">${curHtml}
+      <p class="mut histloading">Carregando fotos da história…</p></div>`;
+  return `<div class="history">
+    ${historySectionHtml('uso', photos, own)}
+    ${historySectionHtml('jogador', photos, own)}
+    ${curHtml}</div>`;
+}
 async function shirtPost(s, owner) {
   if (!s) return;
   const token = ++postToken;
   const own = !!(me && s.user_id === me.id);
   const o = owner || (own ? me : { name: s.owner_name, username: s.owner_username,
     avatar: s.owner_avatar });
+  const histOwn = own && !!(sb && me); // editar história só na versão online logado
   const detail = (label, value) => value
     ? `<div class="postdetail"><span>${label}</span><b>${esc(value)}</b></div>` : '';
   const player = [s.player, s.number && '#' + s.number].filter(Boolean).join(' ');
@@ -747,6 +850,7 @@ async function shirtPost(s, owner) {
       <button type="button" class="pri" id="postedit">Editar</button>
       <button type="button" id="postsell">Anunciar no marketplace</button>
       <button type="button" id="postshare">Compartilhar camisa</button></div>` : ''}
+    <div id="posthistory">${historyHtml(s, sb && me ? null : [], histOwn)}</div>
     <div id="postsocial">${sb && me
       ? '<p class="mut postsocialmsg">Carregando likes e comentários…</p>'
       : '<p class="mut postsocialmsg">Likes e comentários ficam disponíveis na versão online, com login.</p>'}</div>
@@ -758,18 +862,96 @@ async function shirtPost(s, owner) {
     $('#postsell').onclick = () => sellShirt(s);
     $('#postshare').onclick = () => cardDialog(s, () => shirtPost(s, o));
   }
-  if (!sb || !me) return;
-  try {
-    const social = await api('/api/shirt-social/' + s.id);
-    if (token !== postToken || !dlg.open) return; // outra postagem/edição abriu no meio
-    const box = $('#postsocial');
-    if (box) box.innerHTML = socialHtml({ ...s, ...social });
-  } catch (e) {
-    if (token !== postToken) return;
-    const box = $('#postsocial');
-    if (box) box.innerHTML =
-      `<p class="err postsocialmsg">${esc(e.message)}</p>`;
-  }
+  // história: renderiza as seções e liga adicionar/apagar/ampliar
+  let histPhotos = [];
+  const renderHistory = () => {
+    const box = $('#posthistory'); if (!box) return;
+    box.innerHTML = historyHtml(s, histPhotos, histOwn);
+    box.querySelectorAll('[data-histphoto]').forEach(btn => btn.onclick = () => {
+      const p = histPhotos.find(x => x.id === +btn.dataset.histphoto);
+      if (!p) return;
+      const lb = document.createElement('div'); lb.className = 'lightbox';
+      lb.innerHTML = `<button type="button" class="lbclose" aria-label="Fechar">✕</button>
+        <img src="${esc(p.photo)}" alt="${esc(p.caption || 'Foto ampliada')}">
+        ${p.caption ? `<p>${esc(p.caption)}</p>` : ''}`;
+      lb.onclick = () => lb.remove();
+      dlg.append(lb);
+    });
+    box.querySelectorAll('[data-histdel]').forEach(btn => btn.onclick = async () => {
+      if (!confirm('Apagar esta foto?')) return;
+      btn.disabled = true;
+      try { await api('/api/shirt-photos/' + btn.dataset.histdel, { method: 'DELETE' });
+        histPhotos = histPhotos.filter(x => x.id !== +btn.dataset.histdel);
+        if (token === postToken && dlg.open) renderHistory();
+      } catch (e) { alert(e.message); btn.disabled = false; }
+    });
+    box.querySelectorAll('[data-histadd]').forEach(btn => btn.onclick = () => {
+      const form = box.querySelector(`[data-histform="${btn.dataset.histadd}"]`);
+      if (form) { form.hidden = false; btn.hidden = true;
+        form.querySelector('input[type=file]').click(); }
+    });
+    box.querySelectorAll('[data-histform]').forEach(form => {
+      let dataUrl = null;
+      const err = form.querySelector('.histerr');
+      const prev = form.querySelector('.histprev');
+      form.querySelector('input[type=file]').onchange = async e => {
+        const f = e.target.files[0]; if (!f) return;
+        err.textContent = 'Lendo a foto…';
+        try { dataUrl = await photoToDataUrl(f);
+          prev.src = dataUrl; prev.hidden = false; err.textContent = ''; }
+        catch { dataUrl = null; err.textContent = PHOTO_ERR; }
+      };
+      form.querySelector('.histcancel').onclick = () => renderHistory();
+      form.onsubmit = async e => { e.preventDefault();
+        const kind = form.dataset.histform;
+        const caption = form.querySelector('input[name=caption]').value.trim();
+        if (!dataUrl) { err.textContent = 'Escolha uma foto primeiro.'; return; }
+        if (kind === 'jogador' && !caption) {
+          err.textContent = 'Informe o nome do jogador na legenda.'; return; }
+        const btn = form.querySelector('button.pri'); btn.disabled = true;
+        btn.textContent = 'Salvando…';
+        try {
+          const r = await api('/api/shirt-photos/' + s.id,
+            { method: 'POST', body: { kind, photo: dataUrl, caption } });
+          histPhotos = [...histPhotos, r.photo];
+          if (token === postToken && dlg.open) renderHistory();
+        } catch (err2) { err.textContent = err2.message;
+          btn.disabled = false; btn.textContent = 'Salvar foto'; }
+      };
+    });
+    const curBtn = $('#histcurbtn');
+    if (curBtn) curBtn.onclick = () => { shirtForm(s, () => shirtPost(s, o));
+      const ta = $('#curiosidades');
+      if (ta) { ta.scrollIntoView({ block: 'center' }); ta.focus(); } };
+  };
+  if (!sb || !me) { renderHistory(); return; }
+  const loadSocial = (async () => {
+    try {
+      const social = await api('/api/shirt-social/' + s.id);
+      if (token !== postToken || !dlg.open) return;
+      const box = $('#postsocial');
+      if (box) box.innerHTML = socialHtml({ ...s, ...social });
+    } catch (e) {
+      if (token !== postToken) return;
+      const box = $('#postsocial');
+      if (box) box.innerHTML = `<p class="err postsocialmsg">${esc(e.message)}</p>`;
+    }
+  })();
+  const loadHistory = (async () => {
+    try {
+      const r = await api('/api/shirt-photos/' + s.id);
+      if (token !== postToken || !dlg.open) return;
+      histPhotos = r.photos || []; renderHistory();
+    } catch (e) {
+      if (token !== postToken || !dlg.open) return;
+      // curiosidades e botões continuam utilizáveis mesmo se a busca falhar
+      histPhotos = []; renderHistory();
+      const box = $('#posthistory');
+      if (box) box.insertAdjacentHTML('beforeend',
+        `<p class="err histerr2">${esc(e.message)}</p>`);
+    }
+  })();
+  await Promise.all([loadSocial, loadHistory]);
 }
 
 // ---------- PDF da coleção (impressão -> salvar como PDF) ----------
@@ -1241,6 +1423,8 @@ function shirtForm(s, back) {
       </div><p class="mut" id="sm"></p>
     </div>
     <label class="full">Observações<textarea id="notes" rows="2">${v('notes')}</textarea></label>
+    <label class="full">Curiosidades sobre a camisa<textarea id="curiosidades" rows="3"
+      maxlength="2000" placeholder="História desse modelo: ano, título, jogo marcante…">${v('curiosidades')}</textarea></label>
     <p class="err full" id="serr"></p>
     <div class="row full"><button class="pri">Salvar</button>
       <button type="button" id="shirtcancel">Cancelar</button>
@@ -1290,7 +1474,8 @@ function shirtForm(s, back) {
     const b = { team: $('#team').value, season: $('#season').value, type: $('#type').value,
       brand: $('#brand').value, size: $('#size').value, player: $('#player').value,
       number: $('#number').value, cond: $('#cond').value, status: $('#status').value,
-      notes: $('#notes').value, link: $('#link').value,
+      notes: $('#notes').value, curiosidades: $('#curiosidades').value,
+      link: $('#link').value,
       pricePaid: $('#pricePaid').value === '' ? null : +$('#pricePaid').value,
       estValue: $('#estValue').value === '' ? null : +$('#estValue').value };
     if (photoData !== null) b.photo = photoData;
@@ -1302,7 +1487,8 @@ function shirtForm(s, back) {
       if (s && back) { // atualiza a cópia local e volta para a postagem
         Object.assign(s, { team: b.team, season: b.season, type: b.type,
           brand: b.brand, size: b.size, player: b.player, number: b.number,
-          cond: b.cond, status: b.status, notes: b.notes, link: b.link,
+          cond: b.cond, status: b.status, notes: b.notes,
+          curiosidades: b.curiosidades, link: b.link,
           price_paid: b.pricePaid, est_value: b.estValue });
         if (b.photo !== undefined) s.photo = b.photo;
         render(); back();

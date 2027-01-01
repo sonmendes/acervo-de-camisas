@@ -125,3 +125,29 @@ dialog.postdlg{width:min(560px,calc(100% - 16px));padding:0;border:0;background:
 .postsocialmsg{padding:10px 14px 14px;margin:0}
 .feedpicbtn{display:block;width:100%;border:0;background:none;padding:0;border-radius:0}
 .feedpicbtn .feedpic{display:grid}
+.history{padding:2px 14px 6px}
+.histsec{border-top:1px solid var(--line);padding:10px 0 4px}
+.histsec h4{margin:0 0 8px;font-size:1.02rem}
+.histinvite{margin:0 0 8px}
+.histgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.histitem{position:relative;margin:0;min-width:0}
+.histpic{display:block;width:100%;aspect-ratio:1;padding:0;border:0;border-radius:10px;
+overflow:hidden;background:var(--bg)}
+.histpic img{width:100%;height:100%;object-fit:cover;display:block}
+.histitem figcaption{font-size:.8rem;color:var(--mut);padding-top:3px;overflow-wrap:anywhere}
+.histdel{position:absolute;top:4px;right:4px;width:28px;height:28px;padding:0;border-radius:50%;
+background:rgba(0,0,0,.55);color:#fff;border:0;line-height:1}
+.histadd{margin:8px 0 4px}
+.histaddbtn{width:100%;border-style:dashed;color:var(--acc)}
+.histform{display:grid;grid-template-columns:1fr;gap:8px;margin-top:8px}
+.histform[hidden]{display:none}
+.histprev{max-height:220px;max-width:100%;border-radius:10px;justify-self:center}
+.histerr,.histerr2{margin:0;min-height:0}
+.histcur{margin:0 0 8px;white-space:pre-wrap;overflow-wrap:anywhere}
+.histlimit,.histloading{margin:8px 0 4px}
+.lightbox{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.88);display:flex;
+flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:16px}
+.lightbox img{max-width:94vw;max-height:80dvh;object-fit:contain;border-radius:10px}
+.lightbox p{color:#fff;margin:0;text-align:center;overflow-wrap:anywhere}
+.lbclose{position:absolute;top:14px;right:14px;width:40px;height:40px;border-radius:50%;
+background:rgba(255,255,255,.15);color:#fff;border:0;font-size:1.1rem}
