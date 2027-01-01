@@ -66,13 +66,22 @@ const PHOTO_ERR = 'Não consegui ler essa foto. Tente outra ou uma captura de te
 function loadImg(src) { return new Promise((ok, bad) => { const img = new Image();
   img.onload = () => ok(img); img.onerror = bad; img.src = src; }); }
 async function decodePhoto(file) {
-  // HEIC/HEIF (Samsung/iPhone): converte para JPEG no navegador com heic2any
-  if (/heic|heif/i.test(file.type || '') || /\.hei[cf]$/i.test(file.name || '')) {
-    if (!window.heic2any) await new Promise((ok, bad) => { const sc = document.createElement('script');
-      sc.src = 'https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js';
-      sc.onload = ok; sc.onerror = bad; document.head.append(sc); });
-    const blob = await window.heic2any({ blob: file, toType: 'image/jpeg', quality: .9 });
-    file = Array.isArray(blob) ? blob[0] : blob;
+  // HEIC/HEIF (Samsung/iPhone): alguns navegadores leem nativo; senão
+  // converte para JPEG no navegador com heic2any. Se um caminho falhar,
+  // tenta o outro antes de desistir (foto grande/HDR às vezes quebra um deles).
+  const isHeif = /hei[cf]/i.test(file.type || '') ||
+    /\.hei[cf]s?$/i.test(file.name || '');
+  if (isHeif && window.createImageBitmap) {
+    try { return await createImageBitmap(file); } catch { /* converte abaixo */ }
+  }
+  if (isHeif) {
+    try {
+      if (!window.heic2any) await new Promise((ok, bad) => { const sc = document.createElement('script');
+        sc.src = 'https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js';
+        sc.onload = ok; sc.onerror = bad; document.head.append(sc); });
+      const blob = await window.heic2any({ blob: file, toType: 'image/jpeg', quality: .9 });
+      file = Array.isArray(blob) ? blob[0] : blob;
+    } catch { /* tenta ler o arquivo original abaixo */ }
   }
   if (window.createImageBitmap) {
     try { return await createImageBitmap(file); } catch { /* tenta o próximo */ }
@@ -846,7 +855,7 @@ function historySectionHtml(kind, photos, own) {
       : `<div class="histadd">
           <button type="button" class="histaddbtn" data-histadd="${kind}">＋ ${addLabel}</button>
           <form class="histform" data-histform="${kind}" hidden>
-            <label>Foto<input type="file" accept="image/*,.heic,.heif"></label>
+            <label>Foto<input type="file" accept="image/*,image/heic,image/heif,image/heic-sequence,image/heif-sequence,.heic,.heif,.heics,.heifs"></label>
             <img class="histprev" alt="Foto escolhida" hidden>
             <input name="caption" maxlength="120" placeholder="${captionPh}" autocomplete="off">
             <div class="row"><button class="pri">Salvar foto</button>
@@ -956,12 +965,16 @@ async function shirtPost(s, owner) {
       let dataUrl = null;
       const err = form.querySelector('.histerr');
       const prev = form.querySelector('.histprev');
+      const saveBtn = form.querySelector('button.pri');
       form.querySelector('input[type=file]').onchange = async e => {
         const f = e.target.files[0]; if (!f) return;
+        dataUrl = null; prev.hidden = true;
         err.textContent = 'Lendo a foto…';
+        saveBtn.disabled = true; saveBtn.textContent = 'Lendo a foto…';
         try { dataUrl = await photoToDataUrl(f);
           prev.src = dataUrl; prev.hidden = false; err.textContent = ''; }
-        catch { dataUrl = null; err.textContent = PHOTO_ERR; }
+        catch { dataUrl = null; err.textContent = PHOTO_ERR; e.target.value = ''; }
+        saveBtn.disabled = false; saveBtn.textContent = 'Salvar foto';
       };
       form.querySelector('.histcancel').onclick = () => renderHistory();
       form.onsubmit = async e => { e.preventDefault();
@@ -1474,7 +1487,7 @@ function shirtForm(s, back) {
     <label>Preço pago (R$)<input id="pricePaid" type="number" step="0.01" min="0" value="${s && s.price_paid != null ? s.price_paid : ''}"></label>
     <label>Valor estimado (R$)<input id="estValue" type="number" step="0.01" min="0" value="${s && s.est_value != null ? s.est_value : ''}"></label>
     <div class="full">
-      <label>Foto da camisa<input id="photo" type="file" accept="image/*,.heic,.heif"></label>
+      <label>Foto da camisa<input id="photo" type="file" accept="image/*,image/heic,image/heif,image/heic-sequence,image/heif-sequence,.heic,.heif,.heics,.heifs"></label>
       <div id="paste" contenteditable="true">Ou cole a foto aqui (segurar e Colar)</div>
       <img id="prev" alt="Foto escolhida" ${s && s.photo ? `src="${esc(s.photo)}"` : 'hidden'}>
       <div class="row">
@@ -1701,7 +1714,7 @@ function listingForm(l, fromShirt) {
     <label>Cidade/UF<input id="lcity" value="${esc(l ? l.city : '')}" placeholder="Angra dos Reis/RJ"></label>
     <label class="full">Seu WhatsApp (com DDD)<input id="lwhats" required inputmode="tel"
       placeholder="5524999999999" value="${esc(l ? l.whatsapp : '')}"></label>
-    ${l ? '' : `<label class="full">Foto<input id="lphoto" type="file" accept="image/*,.heic,.heif"></label>
+    ${l ? '' : `<label class="full">Foto<input id="lphoto" type="file" accept="image/*,image/heic,image/heif,image/heic-sequence,image/heif-sequence,.heic,.heif,.heics,.heifs"></label>
     <img id="lprev" ${src.photo ? `src="${esc(src.photo)}"` : 'hidden'} style="max-height:220px;margin:auto;border-radius:10px">`}
     ${l ? '' : `<p class="mut full" id="ladcount">${isPro(me)
       ? '⭐ Plano Pro: anúncios ilimitados.'
@@ -1941,7 +1954,7 @@ async function perfilScreen() {
         <button type="button" class="pri" id="card">Gerar card da coleção</button></div></div>
     <form id="pf" class="card" style="display:grid">
       <h2 class="full">Editar perfil</h2>
-      <label class="full">Foto de perfil<input id="pavatar" type="file" accept="image/*,.heic,.heif"></label>
+      <label class="full">Foto de perfil<input id="pavatar" type="file" accept="image/*,image/heic,image/heif,image/heic-sequence,image/heif-sequence,.heic,.heif,.heics,.heifs"></label>
       <label>Nome<input id="pname" value="${esc(me.name)}"></label>
       <label>@usuário<input id="pusername" value="${esc(me.username || '')}"></label>
       <label>Time que torce<input id="pteam" list="teams2" value="${esc(me.favoriteTeam || '')}"></label>

@@ -1,4 +1,4 @@
-const CACHE = 'acervo-v17';
+const CACHE = 'acervo-v18';
 const ASSETS = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'icon.svg',
   'logo.png', 'logo-simbolo.png', 'icon-192.png', 'icon-512.png',
   'manifest.webmanifest', 'seed-camisas.json'];
