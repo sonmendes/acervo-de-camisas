@@ -72,50 +72,148 @@ async function shareLink(url, title) {
     catch (e) { if (e && e.name === 'AbortError') return; } }
   await copyText(url);
 }
-// Decodifica foto da galeria de forma robusta: createImageBitmap, depois
-// Image com object URL, depois FileReader (dataURL). Rejeita se nada ler
-// (ex.: HEIC em navegador sem suporte) para o formulário avisar o usuário.
-const PHOTO_ERR = 'Não consegui ler essa foto. Tente outra ou uma captura de tela dela.';
+// Decodifica foto da galeria de forma robusta. HEIC/HEIF (Samsung/iPhone)
+// é o caso difícil: detecta pelo conteúdo (magic bytes), tenta ler nativo
+// e, se não der, converte no navegador com dois conversores em cadeia
+// (heic-to, libheif atual; heic2any, antigo, de reserva). Cada etapa que
+// falha fica registrada no console p/ depuração; só desiste no fim.
+const PHOTO_ERR = 'Não consegui ler essa foto 😕 Tente tirar um print dela e subir o print — ou escolha outra foto.';
 function loadImg(src) { return new Promise((ok, bad) => { const img = new Image();
   img.onload = () => ok(img); img.onerror = bad; img.src = src; }); }
-async function decodePhoto(file) {
-  // HEIC/HEIF (Samsung/iPhone): alguns navegadores leem nativo; senão
-  // converte para JPEG no navegador com heic2any. Se um caminho falhar,
-  // tenta o outro antes de desistir (foto grande/HDR às vezes quebra um deles).
-  const isHeif = /hei[cf]/i.test(file.type || '') ||
-    /\.hei[cf]s?$/i.test(file.name || '');
-  if (isHeif && window.createImageBitmap) {
-    try { return await createImageBitmap(file); } catch { /* converte abaixo */ }
-  }
-  if (isHeif) {
+function withTimeout(p, ms, stage) {
+  let t;
+  return Promise.race([p, new Promise((_, bad) => {
+    t = setTimeout(() => bad(new Error(stage + ': demorou demais')), ms); })])
+    .finally(() => clearTimeout(t)); }
+// Android às vezes entrega HEIF com MIME vazio/genérico ou nome sem
+// extensão: confere a caixa "ftyp" e as marcas (brands) do arquivo.
+const HEIF_BRANDS = new Set(['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis',
+  'hevm', 'hevs', 'mif1', 'mif2', 'msf1', 'avif', 'avis']);
+async function sniffHeif(file) {
+  try {
+    const b = new Uint8Array(await file.slice(0, 64).arrayBuffer());
+    const txt = i => String.fromCharCode(b[i], b[i + 1], b[i + 2], b[i + 3]);
+    if (b.length < 12 || txt(4) !== 'ftyp') return false;
+    for (let i = 8; i + 4 <= b.length; i += 4)
+      if (HEIF_BRANDS.has(txt(i))) return true;
+    return false;
+  } catch { return false; }
+}
+// Carrega script de CDN com timeout, CDN reserva e promessa cacheada;
+// se falhar, limpa o cache p/ a próxima foto tentar de novo.
+const scriptCache = {};
+function loadScript(key, urls, ready) {
+  if (ready()) return Promise.resolve();
+  if (scriptCache[key]) return scriptCache[key];
+  const p = (async () => {
+    let lastErr;
+    for (const url of urls) {
+      try {
+        await withTimeout(new Promise((ok, bad) => {
+          const sc = document.createElement('script');
+          sc.src = url; sc.onload = ok; sc.onerror = bad;
+          document.head.append(sc);
+        }), 25000, 'carregar conversor');
+        if (ready()) return;
+        lastErr = new Error('conversor não apareceu: ' + url);
+      } catch (e) { lastErr = e; console.warn('[foto] CDN falhou', url, e); }
+    }
+    throw lastErr || new Error('sem CDN p/ o conversor');
+  })();
+  scriptCache[key] = p;
+  p.catch(() => { if (scriptCache[key] === p) delete scriptCache[key]; });
+  return p;
+}
+// Converte HEIF -> JPEG tentando os dois conversores. Qualidade .82 e
+// timeout generoso: foto grande/HDR do Samsung demora e consome memória.
+async function convertHeif(file, onStatus) {
+  const tries = [
+    ['heic-to',
+      ['https://cdn.jsdelivr.net/npm/heic-to@1.6.7/dist/iife/heic-to.js',
+       'https://unpkg.com/heic-to@1.6.7/dist/iife/heic-to.js'],
+      () => typeof window.HeicTo === 'function',
+      () => window.HeicTo({ blob: file, type: 'image/jpeg', quality: .82 })],
+    ['heic2any',
+      ['https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js',
+       'https://unpkg.com/heic2any@0.0.4/dist/heic2any.min.js'],
+      () => typeof window.heic2any === 'function',
+      async () => { const b = await window.heic2any(
+        { blob: file, toType: 'image/jpeg', quality: .82, multiple: false });
+        return Array.isArray(b) ? b[0] : b; }],
+  ];
+  let lastErr;
+  for (const [name, urls, ready, run] of tries) {
     try {
-      if (!window.heic2any) await new Promise((ok, bad) => { const sc = document.createElement('script');
-        sc.src = 'https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js';
-        sc.onload = ok; sc.onerror = bad; document.head.append(sc); });
-      const blob = await window.heic2any({ blob: file, toType: 'image/jpeg', quality: .9 });
-      file = Array.isArray(blob) ? blob[0] : blob;
-    } catch { /* tenta ler o arquivo original abaixo */ }
+      if (onStatus) onStatus('Convertendo a foto… pode levar alguns segundos.');
+      await loadScript(name, urls, ready);
+      const blob = await withTimeout(run(), 90000, 'converter foto');
+      if (blob && blob.size) return blob;
+      throw new Error('conversor devolveu arquivo vazio');
+    } catch (e) { lastErr = e; console.warn('[foto] conversor', name, 'falhou', e); }
   }
+  throw lastErr || new Error('nenhum conversor funcionou');
+}
+// Leitura nativa: createImageBitmap (reduzido p/ arquivo grande, p/ não
+// estourar a memória com foto de 50MP), depois <img> e FileReader.
+async function decodeNative(file) {
   if (window.createImageBitmap) {
-    try { return await createImageBitmap(file); } catch { /* tenta o próximo */ }
+    const big = file.size > 2500000;
+    const opts = big
+      ? [{ imageOrientation: 'from-image', resizeWidth: 1600, resizeQuality: 'high' },
+         { imageOrientation: 'from-image' }, undefined]
+      : [{ imageOrientation: 'from-image' },
+         { imageOrientation: 'from-image', resizeWidth: 1600, resizeQuality: 'high' },
+         undefined];
+    for (const o of opts) {
+      try { return await createImageBitmap(file, o); }
+      catch (e) { console.warn('[foto] createImageBitmap falhou', o, e); }
+    }
   }
   const url = URL.createObjectURL(file);
   try { return await loadImg(url); }
-  catch { /* tenta FileReader */ }
+  catch (e) { console.warn('[foto] <img> falhou', e); }
   finally { URL.revokeObjectURL(url); }
   const dataUrl = await new Promise((ok, bad) => { const r = new FileReader();
     r.onload = () => ok(r.result); r.onerror = bad; r.readAsDataURL(file); });
   return loadImg(dataUrl);
 }
-// Redimensiona para no máx. 1100px e devolve JPEG 0.88 (dataURL).
-async function photoToDataUrl(file) {
-  const img = await decodePhoto(file);
-  const k = Math.min(1, 1100 / Math.max(img.width, img.height));
-  const c = document.createElement('canvas');
-  c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
-  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-  if (img.close) img.close();
-  return c.toDataURL('image/jpeg', .88);
+async function decodePhoto(file, onStatus) {
+  if (onStatus) onStatus('Lendo a foto…');
+  const labelled = /hei[cf]|avif/i.test(file.type || '') ||
+    /\.hei[cf]s?$|\.avif$/i.test(file.name || '');
+  const isHeif = labelled || await sniffHeif(file);
+  // 1) nativo (Chrome do Samsung às vezes lê HEIF direto; JPEG/PNG aqui)
+  try { return await decodeNative(file); }
+  catch (e) { console.warn('[foto] leitura nativa falhou', e); }
+  // 2) converte e lê o JPEG convertido (só p/ HEIF ou tipo desconhecido)
+  if (isHeif || !file.type || file.type === 'application/octet-stream') {
+    try {
+      const jpeg = await convertHeif(file, onStatus);
+      return await decodeNative(jpeg);
+    } catch (e) { console.warn('[foto] conversão falhou', e); }
+  }
+  console.error('[foto] não consegui ler', { nome: file.name, tipo: file.type,
+    tamanho: file.size, heif: isHeif });
+  throw new Error(PHOTO_ERR);
+}
+// Redimensiona para no máx. 1100px e devolve JPEG 0.88 (dataURL); se o
+// canvas falhar (memória), tenta tamanhos menores antes de desistir.
+async function photoToDataUrl(file, onStatus) {
+  const img = await decodePhoto(file, onStatus);
+  try {
+    for (const max of [1100, 800, 560]) {
+      try {
+        const k = Math.min(1, max / Math.max(img.width, img.height));
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(img.width * k));
+        c.height = Math.max(1, Math.round(img.height * k));
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        const out = c.toDataURL('image/jpeg', .88);
+        if (out && out.length > 100) return out;
+      } catch (e) { console.warn('[foto] canvas', max, 'falhou', e); }
+    }
+    throw new Error(PHOTO_ERR);
+  } finally { if (img.close) img.close(); }
 }
 // ---------- modo de funcionamento ----------
 // Com public/config.js preenchido: Supabase direto do navegador
@@ -984,7 +1082,7 @@ async function shirtPost(s, owner) {
         dataUrl = null; prev.hidden = true;
         err.textContent = 'Lendo a foto…';
         saveBtn.disabled = true; saveBtn.textContent = 'Lendo a foto…';
-        try { dataUrl = await photoToDataUrl(f);
+        try { dataUrl = await photoToDataUrl(f, m => { err.textContent = m; saveBtn.textContent = m; });
           prev.src = dataUrl; prev.hidden = false; err.textContent = ''; }
         catch { dataUrl = null; err.textContent = PHOTO_ERR; e.target.value = ''; }
         saveBtn.disabled = false; saveBtn.textContent = 'Salvar foto';
@@ -1530,7 +1628,7 @@ function shirtForm(s, back) {
       $('#lm').textContent = 'Preenchido pelo link. Confira os acentos e detalhes.'; findUrl(); }
     else $('#lm').textContent = $('#link').value ? 'Não consegui ler esse link. Preencha à mão.' : ''; };
   const setPhoto = async file => {
-    try { photoData = await photoToDataUrl(file); photoOrig = null;
+    try { photoData = await photoToDataUrl(file, m => $('#sm').textContent = m); photoOrig = null;
       $('#prev').src = photoData; $('#prev').hidden = false;
       $('#std').hidden = $('#mock').hidden = false; $('#undo').hidden = true;
       $('#sm').textContent = ''; }
@@ -1745,7 +1843,7 @@ function listingForm(l, fromShirt) {
     }).catch(() => {});
   const pf = $('#lphoto');
   if (pf) pf.onchange = async e => { const f = e.target.files[0]; if (!f) return;
-    try { adPhoto = await photoToDataUrl(f);
+    try { adPhoto = await photoToDataUrl(f, m => $('#lerr').textContent = m);
       $('#lprev').src = adPhoto; $('#lprev').hidden = false; $('#lerr').textContent = ''; }
     catch { $('#lerr').textContent = PHOTO_ERR; } };
   $('#lf').onsubmit = async e => { e.preventDefault();
@@ -2042,7 +2140,7 @@ async function perfilScreen() {
   $('#card').onclick = cardDialog;
   let avatarData;
   $('#pavatar').onchange = async e => { const f = e.target.files[0]; if (!f) return;
-    try { const img = await decodePhoto(f);
+    try { const img = await decodePhoto(f, m => $('#perr').textContent = m);
       const c = document.createElement('canvas'); c.width = c.height = 400;
       const side = Math.min(img.width, img.height);
       c.getContext('2d').drawImage(img, (img.width - side) / 2, (img.height - side) / 2,
