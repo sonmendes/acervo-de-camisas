@@ -3,6 +3,7 @@ const $ = s => document.querySelector(s);
 const app = $('#app'), dlg = $('#dlg'), menu = $('#menu');
 let me = null, googleOn = false, tab = 'acervo', shirts = [], listings = [], myId = null;
 let viewUser = null, sharedView = null;
+let privBannerOff = false; // "Agora não" vale só nesta sessão
 if (localStorage.theme === 'dark') document.body.classList.add('dark');
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 
@@ -448,10 +449,25 @@ function render() {
 let filter = { q: '', status: '', sort: 'az' };
 async function acervoScreen() {
   app.innerHTML = '<p class="mut">Carregando seu acervo…</p>';
-  shirts = (await api('/api/shirts')).shirts;
+  const [rShirts, rMe] = await Promise.all([api('/api/shirts'),
+    api('/api/me').catch(() => null)]); // seguidores/privacidade frescos
+  shirts = rShirts.shirts;
+  if (rMe && rMe.user) me = rMe.user;
   const tenho = shirts.filter(s => s.status !== 'quero').length;
+  const seguidores = me.followers || 0;
+  const avisoPriv = !privBannerOff && me.privacy !== 'public' && seguidores >= 1 ? `
+    <div class="card aviso" id="privbanner">
+      <p>👀 Você já tem <b>${seguidores} seguidor${seguidores === 1 ? '' : 'es'}</b>
+        querendo acompanhar seu acervo! ${me.privacy === 'followers'
+          ? 'Hoje só quem te segue vê suas camisas — deixe público pra todo mundo ver pelo seu link.'
+          : 'Seu acervo está privado — mude a privacidade pra eles verem suas camisas.'}</p>
+      <p class="row"><button class="pri" id="privpublic">Deixar público</button>
+        <button id="privlater">Agora não</button></p>
+      <p class="err" id="priverr"></p>
+    </div>` : '';
   app.innerHTML = `
     <img class="logo sm" src="/logo.png" alt="Acervo de Camisas">
+    ${avisoPriv}
     <p class="mut">${tenho} camisa${tenho === 1 ? '' : 's'} na sua lista · ${shirts.length - tenho} na lista de desejos</p>
     <p><span class="badge">Plano Gratuito · tudo liberado</span></p>
     <p class="mut">${esc(me.name)}${me.username ? ' · @' + esc(me.username) : ''}${me.favoriteTeam ? ' · torce para o ' + esc(me.favoriteTeam) : ''}</p>
@@ -490,6 +506,20 @@ async function acervoScreen() {
     window._shown = list;
   };
   draw();
+  const pb = $('#privbanner');
+  if (pb) {
+    $('#privlater').onclick = () => { privBannerOff = true; pb.remove(); };
+    $('#privpublic').onclick = async e => {
+      e.target.disabled = true; e.target.textContent = 'Salvando…';
+      try {
+        me = (await api('/api/me', { method: 'PATCH', body: { privacy: 'public' } })).user;
+        pb.innerHTML = '<p>✅ Pronto! Seu acervo agora está <b>público</b> — seus seguidores já podem ver suas camisas.</p>';
+      } catch (err) {
+        e.target.disabled = false; e.target.textContent = 'Deixar público';
+        $('#priverr').textContent = err.message;
+      }
+    };
+  }
   const st = $('#starter'); if (st) st.onclick = async () => { st.disabled = true;
     st.textContent = 'Importando…';
     try { const r = await api('/api/import-starter', { method: 'POST' });
@@ -1227,7 +1257,7 @@ async function perfilScreen() {
       $('#pwerr').textContent = 'Senha trocada.'; e.target.reset();
     } catch (err) { $('#pwerr').textContent = err.message; } };
   $('#logout').onclick = async () => { await api('/api/logout', { method: 'POST' });
-    me = null; authScreen(); };
+    me = null; privBannerOff = false; authScreen(); };
   const legal = (title, text) => e => { e.preventDefault();
     dlg.innerHTML = `<h2>${title}</h2><div>${text}</div>
       <p class="row"><button class="pri" onclick="document.querySelector('#dlg').close()">Fechar</button></p>`;
