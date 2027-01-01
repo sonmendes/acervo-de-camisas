@@ -41,6 +41,14 @@ const userBadges = u => {
   return out.length ? ' ' + out.join(' ') : '';
 };
 const followersLabel = n => `${+n || 0} seguidor${+n === 1 ? '' : 'es'}`;
+// Contagem do acervo no cabeçalho do perfil: tenho + quero (se houver).
+const shirtsLabel = (tenho, quero = 0) =>
+  `${+tenho || 0} camisa${+tenho === 1 ? '' : 's'}${+quero ? ` · ${+quero} quero` : ''}`;
+// Só conta se a lista veio (acervo visível p/ quem olha); privado vem
+// null da API e a contagem é omitida, sem vazar quantas camisas há.
+const shirtsCountPrefix = list => Array.isArray(list)
+  ? shirtsLabel(list.filter(s => s.status !== 'quero').length,
+      list.filter(s => s.status === 'quero').length) + ' · ' : '';
 const followingHimOf = u => typeof u?.followingHim === 'boolean' ? u.followingHim
   : typeof u?.following === 'boolean' ? u.following : false;
 const followingCountOf = (u, list) => typeof u?.following === 'number' ? u.following
@@ -1921,7 +1929,7 @@ async function publicProfile(username) {
       <div class="card"><div class="row profilehead">${avatarHtml(u)}
         <div class="profileinfo"><h1>${esc(u.name)}${userBadges(u)}</h1>
         <p class="mut profilemeta">@${esc(u.username || '')}${u.favoriteTeam ? ' · torce para o ' + esc(u.favoriteTeam) : ''}</p>
-        <p class="mut profilemeta">${followersLabel(u.followers)} · ${followingCountOf(u, r.followingList)} seguindo</p></div>
+        <p class="mut profilemeta">${shirtsCountPrefix(r.shirts)}${followersLabel(u.followers)} · ${followingCountOf(u, r.followingList)} seguindo</p></div>
         ${u.isMe ? '' : me ? `<button class="profileaction ${followingHimOf(u) ? '' : 'pri'}"
           onclick="toggleFollow('${u.id}', ${followingHimOf(u)})">${followingHimOf(u) ? 'Seguindo' : 'Seguir'}</button>`
           : '<button class="profileaction pri" onclick="location.href=\'/\'">Criar minha conta grátis</button>'}
@@ -1945,14 +1953,14 @@ async function perfilScreen() {
     <div class="card"><div class="row profilehead">${avatarHtml(me)}
       <div class="profileinfo"><h2>${esc(me.name)}${userBadges(me)}</h2>
       <p class="mut profilemeta">@${esc(me.username || '')} · ${esc(me.email)}</p>
-      <p class="mut profilemeta">${me.favoriteTeam ? 'Torce para o ' + esc(me.favoriteTeam) + ' · ' : ''}
+      ${me.favoriteTeam ? `<p class="mut profilemeta">Torce para o ${esc(me.favoriteTeam)}</p>` : ''}
+      <p class="mut profilemeta">${shirtsLabel(stats.tenho, stats.quero)} ·
         ${followersLabel(me.followers)} · ${followingCountOf(me)} seguindo</p>
       <span class="badge">${isPro(me)
         ? '⭐ Plano Pro · anúncios ilimitados' +
           (me.proUntil ? ' até ' + new Date(me.proUntil).toLocaleDateString('pt-BR') : '')
         : `Plano Gratuito · até ${FREE_AD_LIMIT} anúncios ativos no marketplace`}</span></div></div>
-      <p class="mut">${stats.tenho} camisas · ${stats.quero} na lista de desejos ·
-        valor estimado ${money(stats.totalEst) || 'R$ 0'}</p>
+      <p class="mut">Valor estimado da coleção: ${money(stats.totalEst) || 'R$ 0'}</p>
       <p class="mut">Link público: <a href="${esc(publicLink(me.username))}">${esc(publicLink(me.username))}</a></p>
       <div class="row"><button type="button" id="copypublic">Copiar link</button>
         <button type="button" id="sharepublic">Compartilhar link</button>
