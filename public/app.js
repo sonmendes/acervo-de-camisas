@@ -1,6 +1,7 @@
 // Acervo de camisas — frontend (SPA, sem dependências)
 const $ = s => document.querySelector(s);
 const app = $('#app'), dlg = $('#dlg'), menu = $('#menu');
+dlg.addEventListener('close', () => { dlg.className = ''; }); // postagem usa classe própria
 let me = null, googleOn = false, tab = 'acervo', shirts = [], listings = [], myId = null;
 let viewUser = null, sharedView = null;
 let privBannerOff = false; // "Agora não" vale só nesta sessão
@@ -413,6 +414,24 @@ async function sbApi(path, opts = {}) {
           owner_avatar: o.avatar || '', likes: likers.length, liked: likers.includes(u.id),
           comments: commentsOf[s.id] || [] }; }) };
   }
+  if (seg[1] === 'shirt-social' && seg[2] && method === 'GET') {
+    const u = await need();
+    // RLS de likes/comments só devolve linhas de camisas visíveis p/ o usuário
+    const [{ data: likeRows, error: likeErr }, { data: commentRows, error: commentErr }] =
+      await Promise.all([
+        sb.from('likes').select('user_id').eq('shirt_id', seg[2]),
+        sb.from('comments')
+          .select('id,shirt_id,user_id,body,created_at,author:profiles!comments_user_id_fkey(name,username,avatar)')
+          .eq('shirt_id', seg[2]).order('created_at')]);
+    if (likeErr) throw sbErr(likeErr);
+    if (commentErr) throw sbErr(commentErr);
+    const likers = (likeRows || []).map(l => l.user_id);
+    return { likes: likers.length, liked: likers.includes(u.id),
+      comments: (commentRows || []).map(c => ({ id: c.id, user_id: c.user_id,
+        body: c.body, created_at: c.created_at,
+        author: c.author ? { name: c.author.name, username: c.author.username,
+          avatar: c.author.avatar } : null })) };
+  }
   if (seg[1] === 'like' && seg[2]) {
     const u = await need();
     if (method === 'POST') {
@@ -685,7 +704,73 @@ async function acervoScreen() {
   $('#csv').onclick = exportCsv;
   $('#pdf').onclick = pdfDialog;
 }
-window.openShirt = id => shirtForm(shirts.find(s => s.id === id));
+window.openShirt = id => { const s = shirts.find(x => x.id === id);
+  if (s) shirtPost(s, me); };
+
+// ---------- postagem da camisa (detalhe estilo feed) ----------
+let postToken = 0;
+function sellShirt(s) { dlg.close(); tab = 'market';
+  render().then(() => listingForm(null, s)); }
+async function shirtPost(s, owner) {
+  if (!s) return;
+  const token = ++postToken;
+  const own = !!(me && s.user_id === me.id);
+  const o = owner || (own ? me : { name: s.owner_name, username: s.owner_username,
+    avatar: s.owner_avatar });
+  const detail = (label, value) => value
+    ? `<div class="postdetail"><span>${label}</span><b>${esc(value)}</b></div>` : '';
+  const player = [s.player, s.number && '#' + s.number].filter(Boolean).join(' ');
+  dlg.className = 'postdlg';
+  dlg.innerHTML = `<article class="feedcard postcard" id="post-${s.id}">
+    <div class="feedhead">${avatarHtml(o, true)}
+      <div class="grow"><b>${esc(o.name || o.username || 'Colecionador')}</b>
+        ${o.username ? `<br><span class="mut">@${esc(o.username)}${s.created_at
+          ? ' · ' + relTime(s.created_at) : ''}</span>` : ''}</div>
+      <button type="button" id="postclose" aria-label="Fechar">✕</button></div>
+    <div class="feedpic">${s.photo ? `<img src="${esc(s.photo)}" alt="Foto da camisa ${esc(s.team)}">`
+      : esc(s.number || '👕')}</div>
+    <div class="info"><h3>${esc(s.team)}</h3>
+      <div>${esc([s.season, s.type].filter(Boolean).join(' · '))}</div>
+      <span class="want${s.status === 'quero' ? '' : ' have'}">${s.status === 'quero'
+        ? 'Quero' : 'Tenho'}</span></div>
+    <div class="postdetails">
+      ${detail('Temporada', s.season)}${detail('Modelo', s.type)}
+      ${detail('Tamanho', s.size)}${detail('Marca', s.brand)}
+      ${detail('Jogador', player)}${detail('Estado', s.cond)}
+      ${own ? detail('Preço pago', money(s.price_paid)) : ''}
+      ${own ? detail('Valor estimado', money(s.est_value)) : ''}
+    </div>
+    ${s.notes ? `<p class="postnotes">${esc(s.notes)}</p>` : ''}
+    ${s.link ? `<p class="postlink"><a target="_blank" rel="noopener"
+      href="${esc(s.link)}">Ver no Football Kit Archive ↗</a></p>` : ''}
+    ${own ? `<div class="row postactions">
+      <button type="button" class="pri" id="postedit">Editar</button>
+      <button type="button" id="postsell">Anunciar no marketplace</button>
+      <button type="button" id="postshare">Compartilhar camisa</button></div>` : ''}
+    <div id="postsocial">${sb && me
+      ? '<p class="mut postsocialmsg">Carregando likes e comentários…</p>'
+      : '<p class="mut postsocialmsg">Likes e comentários ficam disponíveis na versão online, com login.</p>'}</div>
+  </article>`;
+  if (!dlg.open) dlg.showModal();
+  $('#postclose').onclick = () => dlg.close();
+  if (own) {
+    $('#postedit').onclick = () => shirtForm(s, () => shirtPost(s, o));
+    $('#postsell').onclick = () => sellShirt(s);
+    $('#postshare').onclick = () => cardDialog(s, () => shirtPost(s, o));
+  }
+  if (!sb || !me) return;
+  try {
+    const social = await api('/api/shirt-social/' + s.id);
+    if (token !== postToken || !dlg.open) return; // outra postagem/edição abriu no meio
+    const box = $('#postsocial');
+    if (box) box.innerHTML = socialHtml({ ...s, ...social });
+  } catch (e) {
+    if (token !== postToken) return;
+    const box = $('#postsocial');
+    if (box) box.innerHTML =
+      `<p class="err postsocialmsg">${esc(e.message)}</p>`;
+  }
+}
 
 // ---------- PDF da coleção (impressão -> salvar como PDF) ----------
 // Sem biblioteca externa: monta uma folha limpa em #printarea e chama
@@ -1030,10 +1115,12 @@ async function makeShirtCard(s) {
   return cardBlob(c);
 }
 
-// diálogo de prévia; sem argumento = coleção, com a camisa = card individual
-async function cardDialog(shirt) {
+// diálogo de prévia; sem argumento = coleção, com a camisa = card individual.
+// back (opcional) = para onde "Voltar à camisa" retorna (postagem ou edição).
+async function cardDialog(shirt, back) {
   const s = shirt && shirt.team ? shirt : null;
   const title = s ? 'Card da camisa' : 'Card da coleção';
+  dlg.className = '';
   dlg.innerHTML = `<h2>${title}</h2>
     <p class="mut">Gerando imagem 1080×1920 (9:16) para story…</p>`;
   if (!dlg.open) dlg.showModal();
@@ -1058,7 +1145,8 @@ async function cardDialog(shirt) {
   const download = () => { const a = document.createElement('a');
     a.href = url; a.download = file.name; a.click(); };
   $('#carddown').onclick = download;
-  const back = $('#cardback'); if (back) back.onclick = () => shirtForm(s);
+  const backBtn = $('#cardback');
+  if (backBtn) backBtn.onclick = () => back ? back() : shirtForm(s);
   $('#cardshare').onclick = async () => {
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       try { await navigator.share({ files: [file],
@@ -1111,8 +1199,10 @@ function parseFka(text) {
   return { team: name, season, type };
 }
 let photoData = null, photoOrig = null;
-function shirtForm(s) {
+// back (opcional): veio da postagem — cancelar/salvar volta para ela.
+function shirtForm(s, back) {
   photoData = null; photoOrig = null;
+  dlg.className = '';
   const v = k => esc(s ? s[k] ?? '' : '');
   dlg.innerHTML = `<form id="sf">
     <h2 class="full">${s ? 'Editar camisa' : 'Nova camisa'}</h2>
@@ -1153,7 +1243,7 @@ function shirtForm(s) {
     <label class="full">Observações<textarea id="notes" rows="2">${v('notes')}</textarea></label>
     <p class="err full" id="serr"></p>
     <div class="row full"><button class="pri">Salvar</button>
-      <button type="button" onclick="document.querySelector('#dlg').close()">Cancelar</button>
+      <button type="button" id="shirtcancel">Cancelar</button>
       ${s ? '<button type="button" class="del" id="del">Excluir</button>' : ''}
       ${s ? '<button type="button" id="sell">Anunciar no marketplace</button>' : ''}
       ${s ? '<button type="button" id="sharecard">Compartilhar camisa</button>' : ''}</div>
@@ -1189,9 +1279,10 @@ function shirtForm(s) {
   $('#undo').onclick = () => { photoData = photoOrig.data; $('#prev').src = photoOrig.src;
     $('#undo').hidden = true; };
   const rm = $('#rmphoto'); if (rm) rm.onclick = () => { photoData = ''; $('#prev').hidden = true; };
-  const sharecard = $('#sharecard'); if (sharecard) sharecard.onclick = () => cardDialog(s);
-  const sell = $('#sell'); if (sell) sell.onclick = () => { dlg.close(); tab = 'market';
-    render().then(() => listingForm(null, s)); };
+  $('#shirtcancel').onclick = () => back ? back() : dlg.close();
+  const sharecard = $('#sharecard');
+  if (sharecard) sharecard.onclick = () => cardDialog(s, () => shirtForm(s, back));
+  const sell = $('#sell'); if (sell) sell.onclick = () => sellShirt(s);
   const del = $('#del'); if (del) del.onclick = async () => {
     if (del.dataset.ok) { await api('/api/shirts/' + s.id, { method: 'DELETE' }); dlg.close(); render(); }
     else { del.dataset.ok = 1; del.textContent = 'Confirmar exclusão'; } };
@@ -1208,7 +1299,14 @@ function shirtForm(s) {
       else { try { await api('/api/shirts', { method: 'POST', body: b }); }
         catch (err) { if (err.data && err.data.error === 'duplicada' && confirm(err.message))
           await api('/api/shirts', { method: 'POST', body: { ...b, force: true } }); else throw err; } }
-      dlg.close(); render();
+      if (s && back) { // atualiza a cópia local e volta para a postagem
+        Object.assign(s, { team: b.team, season: b.season, type: b.type,
+          brand: b.brand, size: b.size, player: b.player, number: b.number,
+          cond: b.cond, status: b.status, notes: b.notes, link: b.link,
+          price_paid: b.pricePaid, est_value: b.estValue });
+        if (b.photo !== undefined) s.photo = b.photo;
+        render(); back();
+      } else { dlg.close(); render(); }
     } catch (err) { $('#serr').textContent = err.message; } };
 }
 // recorte client-side: remove fundo a partir das bordas e apresenta a camisa
@@ -1360,6 +1458,7 @@ function listingForm(l, fromShirt) {
 
 // ---------- seguindo / usuários ----------
 let feedOffset = 0;
+const feedShirts = new Map(); // p/ abrir a postagem clicando no feed
 async function seguindoScreen() {
   app.innerHTML = `<h1>Seguindo</h1>
     <div class="bar"><input type="search" id="uq" placeholder="Procurar por nome, @usuário ou time"></div>
@@ -1372,7 +1471,7 @@ async function seguindoScreen() {
       || '<p class="mut">Nenhum colecionador encontrado.</p>';
   };
   $('#uq').oninput = search; search();
-  feedOffset = 0;
+  feedOffset = 0; feedShirts.clear();
   await loadFeed(false);
   $('#feedmore').onclick = () => loadFeed(true);
 }
@@ -1388,6 +1487,7 @@ async function loadFeed(more) {
     return;
   }
   feedOffset += r.shirts.length;
+  for (const s of r.shirts) feedShirts.set(s.id, s);
   const html = r.shirts.map(feedCard).join('');
   if (more) box.insertAdjacentHTML('beforeend', html);
   else box.innerHTML = html || `<div class="empty"><h2>Nada por aqui ainda 👕</h2>
@@ -1396,47 +1496,66 @@ async function loadFeed(more) {
       : 'Siga colecionadores para ver as novidades aqui — procure pelo nome ou @usuário acima.'}</p></div>`;
   if (btn) { btn.hidden = !r.hasMore; btn.disabled = false; btn.textContent = 'Ver mais'; }
 }
-const feedCard = s => `<article class="feedcard" id="feed-${s.id}">
-  <div class="feedhead">${avatarHtml({ avatar: s.owner_avatar }, true)}
-    <div class="grow"><button class="namelink" onclick="openUser('${esc(s.owner_username)}')"><b>${esc(s.owner_name || s.owner_username)}</b></button>
-      <span class="mut">${s.status === 'quero' ? 'adicionou à lista de desejos' : 'adicionou uma nova camisa'}</span><br>
-      <span class="mut">@${esc(s.owner_username)} · ${relTime(s.created_at)}</span></div></div>
-  <div class="feedpic">${s.photo ? `<img src="${esc(s.photo)}" alt="" loading="lazy">` : esc(s.number || '👕')}</div>
-  <div class="info"><h3>${esc(s.team)}</h3>
-    <div>${esc([s.season, s.type].filter(Boolean).join(' · '))}</div>
-    <div class="mut">${esc([s.size && 'Tam. ' + s.size, s.brand, s.player].filter(Boolean).join(' · '))}</div>
-    ${s.status === 'quero' ? '<span class="want">Quero</span>' : ''}</div>
-  ${sb ? `<div class="feedactions">
-      <button class="likebtn${s.liked ? ' liked' : ''}" onclick="toggleLike(${s.id}, this)"
-        aria-pressed="${!!s.liked}">${s.liked ? '❤️' : '🤍'} <span>${s.likes || 0}</span></button>
+// Bloco social (like + comentários) compartilhado entre feed e postagem.
+// data-social/data-shirt permitem sincronizar feed e postagem aberta ao mesmo tempo.
+const socialHtml = s => `<div class="social" data-social="${s.id}" data-owner="${esc(s.user_id || '')}">
+    <div class="feedactions">
+      <button type="button" class="likebtn${s.liked ? ' liked' : ''}" data-shirt="${s.id}"
+        onclick="toggleLike(${s.id}, this)" aria-pressed="${!!s.liked}"
+        aria-label="Curtir">${s.liked ? '❤️' : '🤍'} <span>${s.likes || 0}</span></button>
       <span class="mut">💬 <span class="ccount">${(s.comments || []).length}</span></span>
     </div>
     <div class="comments">${(s.comments || []).map(c => commentHtml(c, s)).join('')}</div>
     <form class="commentform" onsubmit="return sendComment(event, ${s.id})">
       <input name="body" maxlength="500" placeholder="Escreva um comentário…" autocomplete="off">
       <button class="pri">Enviar</button></form>
-    <p class="err feederr"></p>` : ''}
+    <p class="err feederr"></p>
+  </div>`;
+const feedCard = s => `<article class="feedcard" id="feed-${s.id}">
+  <div class="feedhead">${avatarHtml({ avatar: s.owner_avatar }, true)}
+    <div class="grow"><button class="namelink" onclick="openUser('${esc(s.owner_username)}')"><b>${esc(s.owner_name || s.owner_username)}</b></button>
+      <span class="mut">${s.status === 'quero' ? 'adicionou à lista de desejos' : 'adicionou uma nova camisa'}</span><br>
+      <span class="mut">@${esc(s.owner_username)} · ${relTime(s.created_at)}</span></div></div>
+  <button type="button" class="feedpicbtn" onclick="openFeedShirt(${s.id})"
+    aria-label="Abrir postagem da camisa ${esc(s.team)}">
+    <span class="feedpic">${s.photo ? `<img src="${esc(s.photo)}" alt="" loading="lazy">` : esc(s.number || '👕')}</span></button>
+  <div class="info"><h3><button type="button" class="namelink"
+      onclick="openFeedShirt(${s.id})">${esc(s.team)}</button></h3>
+    <div>${esc([s.season, s.type].filter(Boolean).join(' · '))}</div>
+    <div class="mut">${esc([s.size && 'Tam. ' + s.size, s.brand, s.player].filter(Boolean).join(' · '))}</div>
+    ${s.status === 'quero' ? '<span class="want">Quero</span>' : ''}</div>
+  ${sb && me ? socialHtml(s) : ''}
 </article>`;
-const commentHtml = (c, s) => `<div class="comment" id="comment-${c.id}">
+window.openFeedShirt = id => { const s = feedShirts.get(id);
+  if (s) shirtPost(s, { id: s.user_id, name: s.owner_name,
+    username: s.owner_username, avatar: s.owner_avatar }); };
+const commentHtml = (c, s) => `<div class="comment" data-comment="${c.id}">
   ${avatarHtml(c.author, true)}
   <div class="grow"><b>${esc(c.author ? c.author.name : 'Colecionador')}</b>
     <span class="mut">${c.author && c.author.username ? '@' + esc(c.author.username) + ' · ' : ''}${relTime(c.created_at)}</span><br>
     ${esc(c.body)}</div>
   ${me && (c.user_id === me.id || (s && s.user_id === me.id))
-    ? `<button class="delcomment" title="Apagar comentário" onclick="deleteComment(${c.id}, ${s.id})">✕</button>` : ''}
+    ? `<button type="button" class="delcomment" title="Apagar comentário" onclick="deleteComment(${c.id}, ${s.id})">✕</button>` : ''}
 </div>`;
 window.toggleLike = async (shirtId, btn) => {
   const liked = btn.classList.contains('liked');
-  const count = btn.querySelector('span');
   btn.disabled = true;
   try {
     await api('/api/like/' + shirtId, { method: liked ? 'DELETE' : 'POST' });
-    btn.classList.toggle('liked', !liked);
-    btn.setAttribute('aria-pressed', String(!liked));
-    btn.firstChild.textContent = (!liked ? '❤️' : '🤍') + ' ';
-    count.textContent = Math.max(0, (+count.textContent || 0) + (liked ? -1 : 1));
+    // sincroniza feed e postagem (se os dois estiverem na tela)
+    document.querySelectorAll(`.likebtn[data-shirt="${shirtId}"]`).forEach(b => {
+      const count = b.querySelector('span');
+      b.classList.toggle('liked', !liked);
+      b.setAttribute('aria-pressed', String(!liked));
+      b.firstChild.textContent = (!liked ? '❤️' : '🤍') + ' ';
+      if (count) count.textContent =
+        Math.max(0, (+count.textContent || 0) + (liked ? -1 : 1));
+    });
+    const fs = feedShirts.get(shirtId);
+    if (fs) { fs.liked = !liked; fs.likes = Math.max(0, (fs.likes || 0) + (liked ? -1 : 1)); }
   } catch (e) {
-    const err = btn.closest('.feedcard').querySelector('.feederr');
+    const box = btn.closest('[data-social]');
+    const err = box && box.querySelector('.feederr');
     if (err) err.textContent = e.message;
   }
   btn.disabled = false;
@@ -1446,17 +1565,22 @@ window.sendComment = (ev, shirtId) => {
   const form = ev.target, input = form.querySelector('input[name=body]');
   const body = input.value.trim();
   if (!body) return false;
-  const card = $('#feed-' + shirtId);
+  const box = form.closest('[data-social]');
   const btn = form.querySelector('button'); btn.disabled = true;
   api('/api/comments/' + shirtId, { method: 'POST', body: { body } })
     .then(r => {
       input.value = '';
-      card.querySelector('.comments').insertAdjacentHTML('beforeend',
-        commentHtml(r.comment, { id: shirtId }));
-      const cc = card.querySelector('.ccount');
-      if (cc) cc.textContent = (+cc.textContent || 0) + 1;
+      const ownerId = box ? box.dataset.owner : '';
+      document.querySelectorAll(`[data-social="${shirtId}"]`).forEach(b => {
+        b.querySelector('.comments').insertAdjacentHTML('beforeend',
+          commentHtml(r.comment, { id: shirtId, user_id: ownerId }));
+        const cc = b.querySelector('.ccount');
+        if (cc) cc.textContent = (+cc.textContent || 0) + 1;
+      });
+      const fs = feedShirts.get(shirtId);
+      if (fs) (fs.comments ||= []).push(r.comment);
     })
-    .catch(e => { const err = card.querySelector('.feederr');
+    .catch(e => { const err = box && box.querySelector('.feederr');
       if (err) err.textContent = e.message; })
     .finally(() => { btn.disabled = false; });
   return false;
@@ -1465,10 +1589,12 @@ window.deleteComment = async (commentId, shirtId) => {
   if (!confirm('Apagar este comentário?')) return;
   try {
     await api('/api/comments/' + commentId, { method: 'DELETE' });
-    const el = $('#comment-' + commentId);
-    if (el) el.remove();
-    const cc = document.querySelector('#feed-' + shirtId + ' .ccount');
-    if (cc) cc.textContent = Math.max(0, (+cc.textContent || 0) - 1);
+    document.querySelectorAll(`[data-comment="${commentId}"]`)
+      .forEach(el => el.remove());
+    document.querySelectorAll(`[data-social="${shirtId}"] .ccount`)
+      .forEach(cc => cc.textContent = Math.max(0, (+cc.textContent || 0) - 1));
+    const fs = feedShirts.get(shirtId);
+    if (fs && fs.comments) fs.comments = fs.comments.filter(c => c.id !== commentId);
   } catch (e) { alert(e.message); }
 };
 const personRow = u => `<div class="person">${avatarHtml(u, true)}
@@ -1482,11 +1608,16 @@ window.toggleFollow = async (id, following) => {
   await api('/api/follow/' + id, { method: following ? 'DELETE' : 'POST' });
   const r = await api('/api/me'); me = r.user; render(); };
 window.openUser = username => { if (!username) return; viewUser = username; render(); };
+let profileCtx = null; // dono + camisas do perfil aberto, p/ abrir a postagem
+window.openProfileShirt = id => { if (!profileCtx) return;
+  const s = profileCtx.shirts.find(x => x.id === id);
+  if (s) shirtPost(s, profileCtx.owner); };
 async function publicProfile(username) {
   app.innerHTML = '<p class="mut">Carregando perfil…</p>';
   try {
     const r = await api('/api/users/' + encodeURIComponent(username));
     const u = r.user;
+    profileCtx = { owner: u, shirts: r.shirts || [] };
     app.innerHTML = `<p><button onclick="${me ? 'viewUser=null;history.replaceState(null,\'\',\'/\');render()' : "location.href='/'"}">${me ? '← Voltar' : 'Acervo de camisas'}</button></p>
       <div class="card"><div class="row">${avatarHtml(u)}
         <div><h1 style="font-size:1.5rem">${esc(u.name)}</h1>
@@ -1498,7 +1629,8 @@ async function publicProfile(username) {
       </div></div>
       <h2>Acervo</h2>
       ${r.shirts === null ? '<div class="empty"><p class="mut">Acervo privado. Vocês precisam se seguir mutuamente para um ver o acervo do outro.</p></div>'
-        : r.shirts.length ? `<div class="grid">${r.shirts.map(s => shirtCard(s)).join('')}</div>`
+        : r.shirts.length ? `<div class="grid">${r.shirts.map(s =>
+            shirtCard(s, me ? `openProfileShirt(${s.id})` : '')).join('')}</div>`
         : '<p class="mut">Nenhuma camisa cadastrada ainda.</p>'}
       ${me ? `<h2>Seguidores</h2>${r.followersList.map(personRow).join('') || '<p class="mut">—</p>'}
       <h2>Seguindo</h2>${r.followingList.map(personRow).join('') || '<p class="mut">—</p>'}` : ''}`;
