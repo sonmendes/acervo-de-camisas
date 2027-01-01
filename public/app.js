@@ -40,6 +40,11 @@ const userBadges = u => {
     out.push('<span class="selo selo-embaixador" title="Embaixador: um dos 30 primeiros usuários">🎖️ Embaixador</span>');
   return out.length ? ' ' + out.join(' ') : '';
 };
+const followersLabel = n => `${+n || 0} seguidor${+n === 1 ? '' : 'es'}`;
+const followingHimOf = u => typeof u?.followingHim === 'boolean' ? u.followingHim
+  : typeof u?.following === 'boolean' ? u.following : false;
+const followingCountOf = (u, list) => typeof u?.following === 'number' ? u.following
+  : Array.isArray(list) ? list.length : 0;
 const isFeatured = l => !!l.featured_until && Date.parse(l.featured_until) > Date.now();
 // Destaques ativos primeiro; dentro de cada grupo, mais recentes primeiro.
 const sortListings = list => [...list].sort((a, b) =>
@@ -384,9 +389,9 @@ async function sbApi(path, opts = {}) {
       const mine = new Set(((await sb.from('follows').select('following_id')
         .eq('follower_id', u.id)).data || []).map(x => x.following_id));
       return (data || []).map(x => sbMapUser(x,
-        { followers: 0, following: mine.has(x.id), isMe: x.id === u.id }));
+        { followers: 0, following: 0, followingHim: mine.has(x.id), isMe: x.id === u.id }));
     };
-    return { user: sbMapUser(p, { ...counts, isMe, following: followingHim }),
+    return { user: sbMapUser(p, { ...counts, isMe, followingHim }),
       shirts: shirtsList,
       followersList: await people((followers.data || []).map(x => x.follower_id)),
       followingList: await people((following.data || []).map(x => x.following_id)) };
@@ -403,7 +408,7 @@ async function sbApi(path, opts = {}) {
       .eq('follower_id', u.id)).data || []).map(x => x.following_id));
     const users = [];
     for (const p of data || []) users.push(sbMapUser(p,
-      { ...(await sbCounts(p.id)), following: mine.has(p.id), isMe: p.id === u.id }));
+      { ...(await sbCounts(p.id)), followingHim: mine.has(p.id), isMe: p.id === u.id }));
     return { users };
   }
   if (seg[1] === 'follow') {
@@ -1895,9 +1900,9 @@ const personRow = u => `<div class="person">${avatarHtml(u, true)}
   <button class="grow" style="border:0;background:none;text-align:left;padding:0"
     onclick="openUser('${esc(u.username)}')">
     <b>${esc(u.name)}</b>${userBadges(u)}<br><span class="mut">@${esc(u.username || '')}
-    ${u.favoriteTeam ? ' · torce para o ' + esc(u.favoriteTeam) : ''} · ${u.followers} seguidores</span></button>
-  ${u.isMe ? '' : `<button class="${u.following ? '' : 'pri'}"
-    onclick="toggleFollow('${u.id}', ${u.following})">${u.following ? 'Seguindo' : 'Seguir'}</button>`}</div>`;
+    ${u.favoriteTeam ? ' · torce para o ' + esc(u.favoriteTeam) : ''} · ${followersLabel(u.followers)}</span></button>
+  ${u.isMe ? '' : `<button class="${followingHimOf(u) ? '' : 'pri'}"
+    onclick="toggleFollow('${u.id}', ${followingHimOf(u)})">${followingHimOf(u) ? 'Seguindo' : 'Seguir'}</button>`}</div>`;
 window.toggleFollow = async (id, following) => {
   await api('/api/follow/' + id, { method: following ? 'DELETE' : 'POST' });
   const r = await api('/api/me'); me = r.user; render(); };
@@ -1913,13 +1918,13 @@ async function publicProfile(username) {
     const u = r.user;
     profileCtx = { owner: u, shirts: r.shirts || [] };
     app.innerHTML = `<p><button onclick="${me ? 'viewUser=null;history.replaceState(null,\'\',\'/\');render()' : "location.href='/'"}">${me ? '← Voltar' : 'Acervo de camisas'}</button></p>
-      <div class="card"><div class="row">${avatarHtml(u)}
-        <div><h1 style="font-size:1.5rem">${esc(u.name)}${userBadges(u)}</h1>
-        <p class="mut">@${esc(u.username || '')}${u.favoriteTeam ? ' · torce para o ' + esc(u.favoriteTeam) : ''}</p>
-        <p class="mut">${u.followers} seguidores · ${u.following} seguindo</p></div>
-        ${u.isMe ? '' : me ? `<button class="${u.following ? '' : 'pri'}"
-          onclick="toggleFollow('${u.id}', ${u.following})">${u.following ? 'Seguindo' : 'Seguir'}</button>`
-          : '<button class="pri" onclick="location.href=\'/\'">Criar minha conta grátis</button>'}
+      <div class="card"><div class="row profilehead">${avatarHtml(u)}
+        <div class="profileinfo"><h1>${esc(u.name)}${userBadges(u)}</h1>
+        <p class="mut profilemeta">@${esc(u.username || '')}${u.favoriteTeam ? ' · torce para o ' + esc(u.favoriteTeam) : ''}</p>
+        <p class="mut profilemeta">${followersLabel(u.followers)} · ${followingCountOf(u, r.followingList)} seguindo</p></div>
+        ${u.isMe ? '' : me ? `<button class="profileaction ${followingHimOf(u) ? '' : 'pri'}"
+          onclick="toggleFollow('${u.id}', ${followingHimOf(u)})">${followingHimOf(u) ? 'Seguindo' : 'Seguir'}</button>`
+          : '<button class="profileaction pri" onclick="location.href=\'/\'">Criar minha conta grátis</button>'}
       </div></div>
       <h2>Acervo</h2>
       ${r.shirts === null ? '<div class="empty"><p class="mut">Acervo privado. Vocês precisam se seguir mutuamente para um ver o acervo do outro.</p></div>'
@@ -1937,11 +1942,11 @@ async function perfilScreen() {
   const [stats, mine] = await Promise.all([api('/api/stats'),
     api('/api/users/' + encodeURIComponent(me.username)).catch(() => null)]);
   app.innerHTML = `<h1>Perfil</h1>
-    <div class="card"><div class="row">${avatarHtml(me)}
-      <div><h2 style="margin:0">${esc(me.name)}${userBadges(me)}</h2>
-      <p class="mut">@${esc(me.username || '')} · ${esc(me.email)}</p>
-      <p class="mut">${me.favoriteTeam ? 'Torce para o ' + esc(me.favoriteTeam) + ' · ' : ''}
-        ${me.followers} seguidores · ${me.following} seguindo</p>
+    <div class="card"><div class="row profilehead">${avatarHtml(me)}
+      <div class="profileinfo"><h2>${esc(me.name)}${userBadges(me)}</h2>
+      <p class="mut profilemeta">@${esc(me.username || '')} · ${esc(me.email)}</p>
+      <p class="mut profilemeta">${me.favoriteTeam ? 'Torce para o ' + esc(me.favoriteTeam) + ' · ' : ''}
+        ${followersLabel(me.followers)} · ${followingCountOf(me)} seguindo</p>
       <span class="badge">${isPro(me)
         ? '⭐ Plano Pro · anúncios ilimitados' +
           (me.proUntil ? ' até ' + new Date(me.proUntil).toLocaleDateString('pt-BR') : '')
