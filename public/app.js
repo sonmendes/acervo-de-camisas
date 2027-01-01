@@ -625,9 +625,29 @@ function drawCardLogo(x, logoSym, top) {
   return top + 100;
 }
 function drawCardFooter(x, y) {
-  x.fillStyle = '#f2c230'; x.font = '700 42px system-ui, sans-serif';
-  x.fillText(fitText(x, publicLink(me.username).replace(/^https?:\/\//, ''), CARD_W - 120),
-    CARD_W / 2, y);
+  // link completo, sem reticências: encolhe a fonte até caber (mín. 28px);
+  // se ainda não couber (username muito longo), quebra em duas linhas
+  const link = publicLink(me.username).replace(/^https?:\/\//, '');
+  const maxWidth = CARD_W - 120;
+  x.fillStyle = '#f2c230';
+  let size = 42;
+  x.font = `700 ${size}px system-ui, sans-serif`;
+  while (size > 28 && x.measureText(link).width > maxWidth) {
+    size -= 2; x.font = `700 ${size}px system-ui, sans-serif`;
+  }
+  if (x.measureText(link).width <= maxWidth) {
+    x.fillText(link, CARD_W / 2, y);
+    return;
+  }
+  const cut = link.indexOf('/@');
+  const lines = cut > 0 ? [link.slice(0, cut), link.slice(cut)] : [link];
+  size = 42;
+  x.font = `700 ${size}px system-ui, sans-serif`;
+  while (size > 28 && lines.some(l => x.measureText(l).width > maxWidth)) {
+    size -= 2; x.font = `700 ${size}px system-ui, sans-serif`;
+  }
+  const lineH = size + 12, startY = y - lineH * (lines.length - 1) / 2;
+  lines.forEach((l, i) => x.fillText(l, CARD_W / 2, startY + i * lineH));
 }
 async function cardBlob(c) {
   const blob = await new Promise(res => c.toBlob(res, 'image/png'));
