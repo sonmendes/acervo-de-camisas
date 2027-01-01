@@ -568,6 +568,7 @@ async function acervoScreen() {
       <button id="stats">Estatísticas</button>
       <button id="share">Compartilhar</button>
       <button id="card">Gerar card</button>
+      <button id="pdf">Baixar PDF</button>
       <button class="pri" id="add">Adicionar camisa</button>
     </div>
     <div class="bar">
@@ -579,7 +580,7 @@ async function acervoScreen() {
         ${[['az','Time (A–Z)'],['za','Time (Z–A)'],['new','Ano (mais novo)'],['old','Ano (mais antigo)'],['add','Recentes']]
           .map(([v, l]) => `<option value="${v}" ${filter.sort === v ? 'selected' : ''}>${l}</option>`).join('')}
       </select>
-      <button id="pdf">Baixar PDF</button><button id="csv">Baixar planilha (CSV)</button>
+      <button id="csv">Baixar planilha (CSV)</button>
     </div>
     <div id="grid"></div>`;
   const draw = () => {
@@ -627,10 +628,86 @@ async function acervoScreen() {
   $('#share').onclick = shareDialog;
   $('#card').onclick = cardDialog;
   $('#csv').onclick = exportCsv;
-  $('#pdf').onclick = () => window.print();
+  $('#pdf').onclick = pdfDialog;
 }
 window.openShirt = id => shirtForm(shirts.find(s => s.id === id));
 
+// ---------- PDF da coleção (impressão -> salvar como PDF) ----------
+// Sem biblioteca externa: monta uma folha limpa em #printarea e chama
+// window.print(). No Android/Chrome a prévia oferece "Salvar como PDF".
+function pdfDialog() {
+  const tenho = shirts.filter(s => s.status !== 'quero').length;
+  const quero = shirts.length - tenho;
+  const opt = (scope, label, n) =>
+    `<button class="pdfopt" data-scope="${scope}" ${n ? '' : 'disabled'}>${label} (${n})</button>`;
+  dlg.innerHTML = `<h2>Baixar PDF</h2>
+    <p class="mut">Quais camisas entram no PDF?</p>
+    <div class="pdfopts">
+      ${opt('todas', 'Todas (tenho e quero)', shirts.length)}
+      ${opt('tenho', 'Só as que tenho', tenho)}
+      ${opt('quero', 'Só as que quero', quero)}
+    </div>
+    <p class="mut" id="pdfmsg">Abre a tela de impressão: escolha “Salvar como PDF”.</p>
+    <p class="row"><button onclick="document.querySelector('#dlg').close()">Cancelar</button></p>`;
+  if (!dlg.open) dlg.showModal();
+  dlg.querySelectorAll('.pdfopt').forEach(b =>
+    b.onclick = () => printPdf(b.dataset.scope));
+}
+async function printPdf(scope) {
+  const byName = (a, b) => norm(a.team).localeCompare(norm(b.team)) ||
+    String(b.season || '').localeCompare(String(a.season || ''));
+  const tenho = shirts.filter(s => s.status !== 'quero').sort(byName);
+  const quero = shirts.filter(s => s.status === 'quero').sort(byName);
+  const sections = scope === 'tenho' ? [['Camisas que tenho', tenho]]
+    : scope === 'quero' ? [['Camisas que quero', quero]]
+    : [['Camisas que tenho', tenho], ['Camisas que quero', quero]];
+  const total = sections.reduce((n, [, l]) => n + l.length, 0);
+  if (!total) return;
+  const item = s => `<div class="pitem">
+      <div class="ppic">${s.photo
+        ? `<img src="${esc(s.photo)}" alt="">`
+        : `<span>${esc(s.number || '👕')}</span>`}</div>
+      <div class="pinfo"><b>${esc(s.team)}</b>
+        <div>${esc([s.season, s.type].filter(Boolean).join(' · '))}</div>
+        <div class="pmut">${esc([s.size && 'Tam. ' + s.size, s.brand,
+          s.player && s.player + (s.number ? ' ' + s.number : '')]
+          .filter(Boolean).join(' · '))}</div>
+      </div></div>`;
+  const scopeLabel = { todas: 'Todas as camisas', tenho: 'Camisas que tenho',
+    quero: 'Camisas que quero' }[scope];
+  const hoje = new Date().toLocaleDateString('pt-BR');
+  let area = document.querySelector('#printarea');
+  if (!area) { area = document.createElement('div'); area.id = 'printarea';
+    document.body.append(area); }
+  area.innerHTML = `
+    <div class="phead"><img class="plogo" src="/logo.png" alt="Acervo de Camisas">
+      <div><h1>Acervo de Camisas</h1>
+        <p>${esc(me.name)}${me.username ? ' · @' + esc(me.username) : ''}</p>
+        <p class="pmut">${scopeLabel} · ${total} camisa${total === 1 ? '' : 's'} · ${hoje}</p>
+      </div></div>
+    ${sections.filter(([, l]) => l.length).map(([title, l]) => `
+      <h2 class="psec">${title} (${l.length})</h2>
+      <div class="pgrid">${l.map(item).join('')}</div>`).join('')}
+    <p class="pfoot">acervo-de-camisas.vercel.app${me.username ? '/@' + esc(me.username) : ''}</p>`;
+  // espera as fotos carregarem (data URL ou Supabase) antes de imprimir
+  const msg = $('#pdfmsg');
+  if (msg) msg.textContent = 'Preparando o PDF…';
+  dlg.querySelectorAll('.pdfopt').forEach(b => b.disabled = true);
+  const imgs = [...area.querySelectorAll('img')];
+  await Promise.race([
+    Promise.all(imgs.map(img => img.complete ? null : new Promise(r => {
+      img.onload = img.onerror = r; }))),
+    new Promise(r => setTimeout(r, 10000))]);
+  await Promise.all(imgs.map(img => img.decode ? img.decode().catch(() => {}) : null));
+  const oldTitle = document.title;
+  document.title = 'acervo-de-camisas-' + scope;
+  const cleanup = () => { document.title = oldTitle; area.innerHTML = '';
+    removeEventListener('afterprint', cleanup); };
+  addEventListener('afterprint', cleanup);
+  setTimeout(cleanup, 120000); // reserva, se afterprint não disparar
+  dlg.close();
+  window.print();
+}
 function exportCsv() {
   const head = ['Time','Temporada','Modelo','Marca','Tamanho','Jogador','Número','Estado','Situação','Preço pago','Valor estimado','Observações','Link'];
   const cell = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
