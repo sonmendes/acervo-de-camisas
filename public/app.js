@@ -1946,6 +1946,53 @@ async function publicProfile(username) {
 }
 
 // ---------- perfil ----------
+// Card do plano no Perfil: abre o que o gratuito inclui e o que o Pro adiciona.
+window.planDialog = () => {
+  dlg.className = '';
+  dlg.innerHTML = `<h2>Plano Gratuito</h2>
+    <ul class="planlist">
+      <li>Acervo de camisas ilimitado</li>
+      <li>Lista de desejos (camisas que você quer)</li>
+      <li>Feed de quem você segue, com likes e comentários</li>
+      <li>História da camisa: fotos usando, jogadores notáveis e curiosidades</li>
+      <li>Marketplace: até 5 anúncios ativos, negociação no WhatsApp sem taxa</li>
+      <li>Card da coleção e de cada camisa pra compartilhar</li>
+      <li>PDF do seu acervo</li>
+      <li>Estatísticas da coleção</li>
+      <li>Link público do seu perfil</li>
+    </ul>
+    <h3>E no Pro?</h3>
+    <p>No plano Pro você anuncia sem limite no marketplace, ganha o selo ⭐ Pro no perfil e seus anúncios aparecem com prioridade para quem está procurando camisa. Ideal pra quem vende com frequência e pra lojas que querem alcançar mais colecionadores.</p>
+    <p class="row"><button class="pri" onclick="document.querySelector('#dlg').close()">Fechar</button></p>`;
+  if (!dlg.open) dlg.showModal();
+};
+// Rodapé "Ajude o criador" (todas as telas, inclusive login): apoio via Pix.
+window.creatorDialog = () => {
+  dlg.className = '';
+  dlg.innerHTML = `<h2>Ajude o criador ❤️</h2>
+    <p>O Acervo de Camisas foi feito por um colecionador, pra colecionadores — e é mantido no ar com muito carinho (e alguns custos de servidor 😅).</p>
+    <p>Se o app te ajuda a organizar sua coleção, considere apoiar com qualquer valor. Toda ajuda mantém o app ativo, gratuito e recebendo novidades.</p>
+    <p><b>Pix:</b> andersonmendens@gmail.com</p>
+    <p class="row"><button type="button" id="copypix">Copiar chave Pix</button>
+      <span class="mut" id="pixmsg" role="status"></span></p>
+    <p>Muito obrigado! 👕</p>
+    <p class="row"><button class="pri" onclick="document.querySelector('#dlg').close()">Fechar</button></p>`;
+  if (!dlg.open) dlg.showModal();
+  $('#copypix').onclick = async e => {
+    const btn = e.target, msg = $('#pixmsg');
+    try { await navigator.clipboard.writeText('andersonmendens@gmail.com'); }
+    catch {
+      const t = document.createElement('textarea');
+      t.value = 'andersonmendens@gmail.com';
+      document.body.append(t); t.select();
+      try { document.execCommand('copy'); } catch {}
+      t.remove();
+    }
+    msg.textContent = 'Chave copiada!';
+    const old = btn.textContent; btn.textContent = 'Chave copiada!';
+    setTimeout(() => { btn.textContent = old; msg.textContent = ''; }, 2000);
+  };
+};
 async function perfilScreen() {
   const [stats, mine] = await Promise.all([api('/api/stats'),
     api('/api/users/' + encodeURIComponent(me.username)).catch(() => null)]);
@@ -1956,10 +2003,8 @@ async function perfilScreen() {
       ${me.favoriteTeam ? `<p class="mut profilemeta">Torce para o ${esc(me.favoriteTeam)}</p>` : ''}
       <p class="mut profilemeta">${shirtsLabel(stats.tenho, stats.quero)} ·
         ${followersLabel(me.followers)} · ${followingCountOf(me)} seguindo</p>
-      <span class="badge">${isPro(me)
-        ? '⭐ Plano Pro · anúncios ilimitados' +
-          (me.proUntil ? ' até ' + new Date(me.proUntil).toLocaleDateString('pt-BR') : '')
-        : `Plano Gratuito · até ${FREE_AD_LIMIT} anúncios ativos no marketplace`}</span></div></div>
+      <button type="button" class="badge plancard" onclick="planDialog()"
+        aria-haspopup="dialog">${isPro(me) ? 'Plano Pro' : 'Plano Gratuito'} <span aria-hidden="true">›</span></button></div></div>
       <p class="mut">Valor estimado da coleção: ${money(stats.totalEst) || 'R$ 0'}</p>
       <p class="mut">Link público: <a href="${esc(publicLink(me.username))}">${esc(publicLink(me.username))}</a></p>
       <div class="row"><button type="button" id="copypublic">Copiar link</button>
