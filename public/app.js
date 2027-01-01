@@ -378,18 +378,73 @@ async function sbApi(path, opts = {}) {
     if (error) throw sbErr(error);
     return { ok: true };
   }
-  if (path === '/api/feed') {
+  if (path.startsWith('/api/feed')) {
     const u = await need();
+    const offset = Math.max(0, parseInt((path.split('offset=')[1] || '0'), 10) || 0);
+    const PAGE = 20;
     const { data: fol } = await sb.from('follows').select('following_id').eq('follower_id', u.id);
     const ids = (fol || []).map(x => x.following_id);
-    if (!ids.length) return { shirts: [] };
-    const [{ data }, { data: owners }] = await Promise.all([
-      sb.from('shirts').select('*').in('user_id', ids)
-        .order('created_at', { ascending: false }).limit(60),
-      sb.from('profiles').select('id,username').in('id', ids)]);
-    const names = Object.fromEntries((owners || []).map(o => [o.id, o.username]));
-    return { shirts: (data || []).map(s =>
-      ({ ...sbMapShirt(s), owner_username: names[s.user_id] || '' })) };
+    if (!ids.length) return { shirts: [], hasMore: false, following: 0 };
+    // RLS das camisas filtra as invisíveis (privacidade/follow mútuo)
+    const { data, error } = await sb.from('shirts').select('*').in('user_id', ids)
+      .order('created_at', { ascending: false }).range(offset, offset + PAGE); // 1 a mais p/ saber se tem próxima página
+    if (error) throw sbErr(error);
+    const page = (data || []).slice(0, PAGE);
+    const shirtIds = page.map(s => s.id);
+    const [{ data: owners }, { data: likeRows }, { data: commentRows }] = await Promise.all([
+      sb.from('profiles').select('id,name,username,avatar').in('id', ids),
+      shirtIds.length ? sb.from('likes').select('shirt_id,user_id').in('shirt_id', shirtIds)
+        : Promise.resolve({ data: [] }),
+      shirtIds.length ? sb.from('comments')
+        .select('id,shirt_id,user_id,body,created_at,author:profiles!comments_user_id_fkey(name,username,avatar)')
+        .in('shirt_id', shirtIds).order('created_at')
+        : Promise.resolve({ data: [] })]);
+    const ownerById = Object.fromEntries((owners || []).map(o => [o.id, o]));
+    const likesOf = {}, commentsOf = {};
+    for (const l of likeRows || []) (likesOf[l.shirt_id] ||= []).push(l.user_id);
+    for (const c of commentRows || []) (commentsOf[c.shirt_id] ||= []).push(
+      { id: c.id, user_id: c.user_id, body: c.body, created_at: c.created_at,
+        author: c.author ? { name: c.author.name, username: c.author.username,
+          avatar: c.author.avatar } : null });
+    return { hasMore: (data || []).length > PAGE, following: ids.length,
+      shirts: page.map(s => { const o = ownerById[s.user_id] || {};
+        const likers = likesOf[s.id] || [];
+        return { ...sbMapShirt(s), owner_name: o.name || '', owner_username: o.username || '',
+          owner_avatar: o.avatar || '', likes: likers.length, liked: likers.includes(u.id),
+          comments: commentsOf[s.id] || [] }; }) };
+  }
+  if (seg[1] === 'like' && seg[2]) {
+    const u = await need();
+    if (method === 'POST') {
+      const { error } = await sb.from('likes')
+        .insert({ user_id: u.id, shirt_id: seg[2] });
+      if (error && !/duplicate/i.test(error.message)) throw sbErr(error);
+    } else if (method === 'DELETE') {
+      const { error } = await sb.from('likes').delete()
+        .eq('user_id', u.id).eq('shirt_id', seg[2]);
+      if (error) throw sbErr(error);
+    }
+    return { ok: true };
+  }
+  if (seg[1] === 'comments' && seg[2]) {
+    const u = await need();
+    if (method === 'POST') { // seg[2] = id da camisa
+      const body = String(b.body || '').trim();
+      if (!body) throw new Error('Escreva um comentário.');
+      if (body.length > 500) throw new Error('Comentário muito longo (máx. 500 caracteres).');
+      const { data, error } = await sb.from('comments')
+        .insert({ user_id: u.id, shirt_id: seg[2], body }).select().single();
+      if (error) throw sbErr(error);
+      return { comment: { id: data.id, user_id: data.user_id, body: data.body,
+        created_at: data.created_at,
+        author: { name: me ? me.name : '', username: me ? me.username : '',
+          avatar: me ? me.avatar : '' } } };
+    }
+    if (method === 'DELETE') { // seg[2] = id do comentário
+      const { error } = await sb.from('comments').delete().eq('id', seg[2]);
+      if (error) throw sbErr(error);
+      return { ok: true };
+    }
   }
   if (path === '/api/import-starter' && method === 'POST') {
     const u = await need();
@@ -1304,22 +1359,118 @@ function listingForm(l, fromShirt) {
 }
 
 // ---------- seguindo / usuários ----------
+let feedOffset = 0;
 async function seguindoScreen() {
   app.innerHTML = `<h1>Seguindo</h1>
     <div class="bar"><input type="search" id="uq" placeholder="Procurar por nome, @usuário ou time"></div>
-    <div id="uresults"></div><h2>Camisas recentes de quem você segue</h2><div id="feed">
-    <p class="mut">Carregando…</p></div>`;
+    <div id="uresults"></div><h2>Novidades de quem você segue</h2><div id="feed">
+    <p class="mut">Carregando…</p></div>
+    <p class="center"><button id="feedmore" hidden>Ver mais</button></p>`;
   const search = async () => {
     const r = await api('/api/users?q=' + encodeURIComponent($('#uq').value));
     $('#uresults').innerHTML = r.users.filter(u => !u.isMe).map(u => personRow(u)).join('')
       || '<p class="mut">Nenhum colecionador encontrado.</p>';
   };
   $('#uq').oninput = search; search();
-  const feed = (await api('/api/feed')).shirts;
-  $('#feed').innerHTML = feed.length
-    ? `<div class="grid">${feed.map(s => shirtCard(s, `openUser('${esc(s.owner_username)}')`)).join('')}</div>`
-    : '<div class="empty"><p class="mut">Siga outros colecionadores para acompanhar o acervo deles aqui.</p></div>';
+  feedOffset = 0;
+  await loadFeed(false);
+  $('#feedmore').onclick = () => loadFeed(true);
 }
+async function loadFeed(more) {
+  const box = $('#feed'), btn = $('#feedmore');
+  if (!box) return;
+  if (more) { btn.disabled = true; btn.textContent = 'Carregando…'; }
+  let r;
+  try { r = await api('/api/feed?offset=' + feedOffset); }
+  catch (e) {
+    if (!more) box.innerHTML = `<div class="empty"><p class="mut">${esc(e.message)}</p></div>`;
+    if (btn) { btn.disabled = false; btn.textContent = 'Ver mais'; }
+    return;
+  }
+  feedOffset += r.shirts.length;
+  const html = r.shirts.map(feedCard).join('');
+  if (more) box.insertAdjacentHTML('beforeend', html);
+  else box.innerHTML = html || `<div class="empty"><h2>Nada por aqui ainda 👕</h2>
+    <p class="mut">${r.following
+      ? 'Quem você segue ainda não adicionou camisas visíveis para você. Quando adicionarem, aparece aqui.'
+      : 'Siga colecionadores para ver as novidades aqui — procure pelo nome ou @usuário acima.'}</p></div>`;
+  if (btn) { btn.hidden = !r.hasMore; btn.disabled = false; btn.textContent = 'Ver mais'; }
+}
+const feedCard = s => `<article class="feedcard" id="feed-${s.id}">
+  <div class="feedhead">${avatarHtml({ avatar: s.owner_avatar }, true)}
+    <div class="grow"><button class="namelink" onclick="openUser('${esc(s.owner_username)}')"><b>${esc(s.owner_name || s.owner_username)}</b></button>
+      <span class="mut">${s.status === 'quero' ? 'adicionou à lista de desejos' : 'adicionou uma nova camisa'}</span><br>
+      <span class="mut">@${esc(s.owner_username)} · ${relTime(s.created_at)}</span></div></div>
+  <div class="feedpic">${s.photo ? `<img src="${esc(s.photo)}" alt="" loading="lazy">` : esc(s.number || '👕')}</div>
+  <div class="info"><h3>${esc(s.team)}</h3>
+    <div>${esc([s.season, s.type].filter(Boolean).join(' · '))}</div>
+    <div class="mut">${esc([s.size && 'Tam. ' + s.size, s.brand, s.player].filter(Boolean).join(' · '))}</div>
+    ${s.status === 'quero' ? '<span class="want">Quero</span>' : ''}</div>
+  ${sb ? `<div class="feedactions">
+      <button class="likebtn${s.liked ? ' liked' : ''}" onclick="toggleLike(${s.id}, this)"
+        aria-pressed="${!!s.liked}">${s.liked ? '❤️' : '🤍'} <span>${s.likes || 0}</span></button>
+      <span class="mut">💬 <span class="ccount">${(s.comments || []).length}</span></span>
+    </div>
+    <div class="comments">${(s.comments || []).map(c => commentHtml(c, s)).join('')}</div>
+    <form class="commentform" onsubmit="return sendComment(event, ${s.id})">
+      <input name="body" maxlength="500" placeholder="Escreva um comentário…" autocomplete="off">
+      <button class="pri">Enviar</button></form>
+    <p class="err feederr"></p>` : ''}
+</article>`;
+const commentHtml = (c, s) => `<div class="comment" id="comment-${c.id}">
+  ${avatarHtml(c.author, true)}
+  <div class="grow"><b>${esc(c.author ? c.author.name : 'Colecionador')}</b>
+    <span class="mut">${c.author && c.author.username ? '@' + esc(c.author.username) + ' · ' : ''}${relTime(c.created_at)}</span><br>
+    ${esc(c.body)}</div>
+  ${me && (c.user_id === me.id || (s && s.user_id === me.id))
+    ? `<button class="delcomment" title="Apagar comentário" onclick="deleteComment(${c.id}, ${s.id})">✕</button>` : ''}
+</div>`;
+window.toggleLike = async (shirtId, btn) => {
+  const liked = btn.classList.contains('liked');
+  const count = btn.querySelector('span');
+  btn.disabled = true;
+  try {
+    await api('/api/like/' + shirtId, { method: liked ? 'DELETE' : 'POST' });
+    btn.classList.toggle('liked', !liked);
+    btn.setAttribute('aria-pressed', String(!liked));
+    btn.firstChild.textContent = (!liked ? '❤️' : '🤍') + ' ';
+    count.textContent = Math.max(0, (+count.textContent || 0) + (liked ? -1 : 1));
+  } catch (e) {
+    const err = btn.closest('.feedcard').querySelector('.feederr');
+    if (err) err.textContent = e.message;
+  }
+  btn.disabled = false;
+};
+window.sendComment = (ev, shirtId) => {
+  ev.preventDefault();
+  const form = ev.target, input = form.querySelector('input[name=body]');
+  const body = input.value.trim();
+  if (!body) return false;
+  const card = $('#feed-' + shirtId);
+  const btn = form.querySelector('button'); btn.disabled = true;
+  api('/api/comments/' + shirtId, { method: 'POST', body: { body } })
+    .then(r => {
+      input.value = '';
+      card.querySelector('.comments').insertAdjacentHTML('beforeend',
+        commentHtml(r.comment, { id: shirtId }));
+      const cc = card.querySelector('.ccount');
+      if (cc) cc.textContent = (+cc.textContent || 0) + 1;
+    })
+    .catch(e => { const err = card.querySelector('.feederr');
+      if (err) err.textContent = e.message; })
+    .finally(() => { btn.disabled = false; });
+  return false;
+};
+window.deleteComment = async (commentId, shirtId) => {
+  if (!confirm('Apagar este comentário?')) return;
+  try {
+    await api('/api/comments/' + commentId, { method: 'DELETE' });
+    const el = $('#comment-' + commentId);
+    if (el) el.remove();
+    const cc = document.querySelector('#feed-' + shirtId + ' .ccount');
+    if (cc) cc.textContent = Math.max(0, (+cc.textContent || 0) - 1);
+  } catch (e) { alert(e.message); }
+};
 const personRow = u => `<div class="person">${avatarHtml(u, true)}
   <button class="grow" style="border:0;background:none;text-align:left;padding:0"
     onclick="openUser('${esc(u.username)}')">
