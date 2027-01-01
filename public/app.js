@@ -27,6 +27,9 @@ const isPro = u => {
 };
 const proBadge = u => isPro(u)
   ? ' <span class="probadge" title="Plano Pro">PRO</span>' : '';
+// Card do plano (Meu acervo e Perfil): abre o diálogo de benefícios.
+const planCard = u => `<button type="button" class="badge plancard" onclick="planDialog()"
+        aria-haspopup="dialog">${isPro(u) ? 'Plano Pro' : 'Plano Gratuito'} <span aria-hidden="true">›</span></button>`;
 // Selos do usuário, compactos. Aceita campos camelCase ou snake_case.
 const userBadges = u => {
   if (!u) return '';
@@ -859,7 +862,7 @@ async function acervoScreen() {
     <img class="logo sm" src="/logo.png" alt="Acervo de Camisas">
     ${avisoPriv}
     <p class="mut">${tenho} camisa${tenho === 1 ? '' : 's'} na sua lista · ${shirts.length - tenho} na lista de desejos</p>
-    <p><span class="badge">Plano Gratuito · tudo liberado</span></p>
+    <p>${planCard(me)}</p>
     <p class="mut">${esc(me.name)}${me.username ? ' · @' + esc(me.username) : ''}${me.favoriteTeam ? ' · torce para o ' + esc(me.favoriteTeam) : ''}</p>
     <div class="bar">
       <button id="theme">${document.body.classList.contains('dark') ? 'Tema claro' : 'Tema escuro'}</button>
@@ -2101,8 +2104,7 @@ async function perfilScreen() {
       ${me.favoriteTeam ? `<p class="mut profilemeta">Torce para o ${esc(me.favoriteTeam)}</p>` : ''}
       <p class="mut profilemeta">${shirtsLabel(stats.tenho, stats.quero)} ·
         ${followersLabel(me.followers)} · ${followingCountOf(me)} seguindo</p>
-      <button type="button" class="badge plancard" onclick="planDialog()"
-        aria-haspopup="dialog">${isPro(me) ? 'Plano Pro' : 'Plano Gratuito'} <span aria-hidden="true">›</span></button></div></div>
+      ${planCard(me)}</div></div>
       <p class="mut">Valor estimado da coleção: ${money(stats.totalEst) || 'R$ 0'}</p>
       <p class="mut">Link público: <a href="${esc(publicLink(me.username))}">${esc(publicLink(me.username))}</a></p>
       <div class="row"><button type="button" id="copypublic">Copiar link</button>
