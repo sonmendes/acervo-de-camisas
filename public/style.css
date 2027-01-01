@@ -151,3 +151,11 @@ flex-direction:column;align-items:center;justify-content:center;gap:10px;padding
 .lightbox p{color:#fff;margin:0;text-align:center;overflow-wrap:anywhere}
 .lbclose{position:absolute;top:14px;right:14px;width:40px;height:40px;border-radius:50%;
 background:rgba(255,255,255,.15);color:#fff;border:0;font-size:1.1rem}
+.probadge{display:inline-block;background:linear-gradient(135deg,#f2c230,#e08a00);color:#2a1c00;
+border-radius:4px;padding:0 6px;font-size:.72rem;font-weight:800;letter-spacing:.04em;vertical-align:middle}
+.want.featured{background:linear-gradient(135deg,#f2c230,#e08a00);color:#2a1c00}
+.selo{display:inline-block;border-radius:4px;padding:0 6px;font-size:.72rem;font-weight:800;vertical-align:middle;white-space:nowrap}
+.selo-fundador{background:#14231c;color:#f2c230}
+.selo-loja{background:#1d5fa8;color:#fff}
+.selo-embaixador{background:#0b6b43;color:#fff}
+body.dark .selo-fundador{background:#f2c230;color:#14231c}

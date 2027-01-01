@@ -14,6 +14,39 @@ const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '
 const money = v => v == null || v === '' ? '' :
   Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const publicLink = username => location.origin + '/@' + encodeURIComponent(username || '');
+// ---------- monetização (estrutura; cobrança ainda não) ----------
+// Grátis: até 5 anúncios ativos. Pro: ilimitado + selo. Destaque: topo.
+const FREE_AD_LIMIT = 5;
+const AD_LIMIT_MSG = 'Você já tem 5 anúncios ativos, o limite do plano gratuito. ' +
+  'Pause ou marque como vendido um anúncio para liberar vaga — ou assine o Pro ' +
+  'para anunciar sem limite.';
+const isPro = u => {
+  if (!u || u.plan !== 'pro') return false;
+  const until = u.proUntil || u.pro_until;
+  return !until || Date.parse(until) > Date.now();
+};
+const proBadge = u => isPro(u)
+  ? ' <span class="probadge" title="Plano Pro">PRO</span>' : '';
+// Selos do usuário, compactos. Aceita campos camelCase ou snake_case.
+const userBadges = u => {
+  if (!u) return '';
+  const out = [];
+  if (u.isFounder || u.is_founder)
+    out.push('<span class="selo selo-fundador" title="Fundador do Acervo de Camisas">👑 Fundador</span>');
+  if (u.isStore || u.is_store)
+    out.push('<span class="selo selo-loja" title="Loja parceira">🏪 Loja</span>');
+  if (isPro(u)) out.push('<span class="probadge" title="Plano Pro">PRO</span>');
+  if (u.ambassador)
+    out.push('<span class="selo selo-embaixador" title="Embaixador: um dos 30 primeiros usuários">🎖️ Embaixador</span>');
+  return out.length ? ' ' + out.join(' ') : '';
+};
+const isFeatured = l => !!l.featured_until && Date.parse(l.featured_until) > Date.now();
+// Destaques ativos primeiro; dentro de cada grupo, mais recentes primeiro.
+const sortListings = list => [...list].sort((a, b) =>
+  (isFeatured(b) - isFeatured(a)) ||
+  (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0));
+const myActiveAds = () =>
+  listings.filter(l => l.user_id === myId && l.status === 'ativo').length;
 async function copyText(text, btn) {
   try { await navigator.clipboard.writeText(text); }
   catch { const t = document.createElement('textarea'); t.value = text;
@@ -95,7 +128,7 @@ function sbMsg(m) {
 async function sbUser() { const { data } = await sb.auth.getUser(); return data.user || null; }
 async function sbProfile(id) {
   const { data, error } = await sb.from('profiles')
-    .select('id,name,username,favorite_team,avatar,privacy').eq('id', id).maybeSingle();
+    .select('id,name,username,favorite_team,avatar,privacy,plan,pro_until,is_store,ambassador,is_founder').eq('id', id).maybeSingle();
   if (error) throw sbErr(error); return data;
 }
 async function sbEnsureProfile(u) {
@@ -120,7 +153,10 @@ async function sbCounts(id) {
   return { followers: a.count || 0, following: b.count || 0 };
 }
 const sbMapUser = (p, extra = {}) => ({ id: p.id, name: p.name || '', username: p.username || '',
-  favoriteTeam: p.favorite_team || '', avatar: p.avatar || '', privacy: p.privacy || 'private', ...extra });
+  favoriteTeam: p.favorite_team || '', avatar: p.avatar || '', privacy: p.privacy || 'private',
+  plan: p.plan || 'free', proUntil: p.pro_until || null,
+  isStore: !!(p.is_store ?? p.isStore), ambassador: !!p.ambassador,
+  isFounder: !!(p.is_founder ?? p.isFounder), ...extra });
 const sbMapShirt = s => ({ ...s, created: Date.parse(s.created_at) || 0 });
 async function sbUpload(dataUrl) {
   if (!dataUrl) return '';
@@ -253,19 +289,35 @@ async function sbApi(path, opts = {}) {
   if (path === '/api/listings' && method === 'GET') {
     const u = await need();
     const { data, error } = await sb.from('listings')
-      .select('*, seller:profiles!listings_user_id_fkey(name,username,avatar,favorite_team)')
+      .select('*, seller:profiles!listings_user_id_fkey(name,username,avatar,favorite_team,plan,pro_until,is_store,ambassador,is_founder)')
       .order('created_at', { ascending: false });
     if (error) throw sbErr(error);
-    return { myId: u.id, listings: data.map(l => ({ ...l,
-      seller_name: l.seller ? l.seller.name : '', seller_username: l.seller ? l.seller.username : '' })) };
+    return { myId: u.id, listings: sortListings(data.map(l => ({ ...l,
+      seller_name: l.seller ? l.seller.name : '', seller_username: l.seller ? l.seller.username : '',
+      seller_plan: l.seller ? l.seller.plan : 'free',
+      seller_pro_until: l.seller ? l.seller.pro_until : null,
+      seller_is_store: !!(l.seller && l.seller.is_store),
+      seller_ambassador: !!(l.seller && l.seller.ambassador),
+      seller_is_founder: !!(l.seller && l.seller.is_founder) }))) };
   }
   if (seg[1] === 'listings' && method !== 'GET') {
     const u = await need();
+    // plano gratuito: no máx. 5 anúncios ativos (publicar novo ou reativar)
+    const checkAdLimit = async excludeId => {
+      const p = await sbProfile(u.id);
+      if (isPro(p)) return;
+      let q = sb.from('listings').select('*', { count: 'exact', head: true })
+        .eq('user_id', u.id).eq('status', 'ativo');
+      if (excludeId) q = q.neq('id', excludeId);
+      const { count } = await q;
+      if ((count || 0) >= FREE_AD_LIMIT) throw new Error(AD_LIMIT_MSG);
+    };
     if (method === 'DELETE') {
       const { error } = await sb.from('listings').delete().eq('id', seg[2]).eq('user_id', u.id);
       if (error) throw sbErr(error); return { ok: true };
     }
     if (method === 'PATCH') {
+      if (b.status === 'ativo') await checkAdLimit(seg[2]);
       const { error } = await sb.from('listings').update({ status: b.status })
         .eq('id', seg[2]).eq('user_id', u.id);
       if (error) throw sbErr(error); return { ok: true };
@@ -275,6 +327,7 @@ async function sbApi(path, opts = {}) {
     const row = { team: b.team, season: b.season || '', type: b.type || '', size: b.size || '',
       cond: b.cond || '', price: b.price ?? null, city: b.city || '', whatsapp: whats };
     if (method === 'POST') {
+      await checkAdLimit();
       if (b.photo) row.photo = await sbUpload(b.photo);
       else if (b.shirtId) {
         const { data: sh } = await sb.from('shirts').select('photo').eq('id', b.shirtId).maybeSingle();
@@ -299,7 +352,7 @@ async function sbApi(path, opts = {}) {
         followersList: [], followingList: [] };
     }
     const { data: p, error } = await sb.from('profiles')
-      .select('id,name,username,favorite_team,avatar,privacy')
+      .select('id,name,username,favorite_team,avatar,privacy,plan,pro_until,is_store,ambassador,is_founder')
       .eq('username', decodeURIComponent(seg[2]).toLowerCase()).maybeSingle();
     if (error) throw sbErr(error);
     if (!p) throw new Error('Usuário não encontrado.');
@@ -318,7 +371,7 @@ async function sbApi(path, opts = {}) {
     const people = async ids => {
       if (!ids.length) return [];
       const { data } = await sb.from('profiles')
-        .select('id,name,username,favorite_team,avatar,privacy').in('id', ids);
+        .select('id,name,username,favorite_team,avatar,privacy,plan,pro_until,is_store,ambassador,is_founder').in('id', ids);
       const mine = new Set(((await sb.from('follows').select('following_id')
         .eq('follower_id', u.id)).data || []).map(x => x.following_id));
       return (data || []).map(x => sbMapUser(x,
@@ -332,7 +385,7 @@ async function sbApi(path, opts = {}) {
   if (seg[1] === 'users' && method === 'GET') {
     const u = await need();
     const q = decodeURIComponent((path.split('q=')[1] || '')).trim();
-    let query = sb.from('profiles').select('id,name,username,favorite_team,avatar,privacy').limit(30);
+    let query = sb.from('profiles').select('id,name,username,favorite_team,avatar,privacy,plan,pro_until,is_store,ambassador,is_founder').limit(30);
     if (q) { const like = '%' + q.replace(/[%_,()]/g, '') + '%';
       query = query.or(`name.ilike.${like},username.ilike.${like},favorite_team.ilike.${like}`); }
     const { data, error } = await query;
@@ -398,11 +451,11 @@ async function sbApi(path, opts = {}) {
     const page = (data || []).slice(0, PAGE);
     const shirtIds = page.map(s => s.id);
     const [{ data: owners }, { data: likeRows }, { data: commentRows }] = await Promise.all([
-      sb.from('profiles').select('id,name,username,avatar').in('id', ids),
+      sb.from('profiles').select('id,name,username,avatar,plan,pro_until,is_store,ambassador,is_founder').in('id', ids),
       shirtIds.length ? sb.from('likes').select('shirt_id,user_id').in('shirt_id', shirtIds)
         : Promise.resolve({ data: [] }),
       shirtIds.length ? sb.from('comments')
-        .select('id,shirt_id,user_id,body,created_at,author:profiles!comments_user_id_fkey(name,username,avatar)')
+        .select('id,shirt_id,user_id,body,created_at,author:profiles!comments_user_id_fkey(name,username,avatar,plan,pro_until,is_store,ambassador,is_founder)')
         .in('shirt_id', shirtIds).order('created_at')
         : Promise.resolve({ data: [] })]);
     const ownerById = Object.fromEntries((owners || []).map(o => [o.id, o]));
@@ -411,12 +464,17 @@ async function sbApi(path, opts = {}) {
     for (const c of commentRows || []) (commentsOf[c.shirt_id] ||= []).push(
       { id: c.id, user_id: c.user_id, body: c.body, created_at: c.created_at,
         author: c.author ? { name: c.author.name, username: c.author.username,
-          avatar: c.author.avatar } : null });
+          avatar: c.author.avatar, plan: c.author.plan, pro_until: c.author.pro_until,
+          is_store: c.author.is_store, ambassador: c.author.ambassador,
+          is_founder: c.author.is_founder } : null });
     return { hasMore: (data || []).length > PAGE, following: ids.length,
       shirts: page.map(s => { const o = ownerById[s.user_id] || {};
         const likers = likesOf[s.id] || [];
         return { ...sbMapShirt(s), owner_name: o.name || '', owner_username: o.username || '',
-          owner_avatar: o.avatar || '', likes: likers.length, liked: likers.includes(u.id),
+          owner_avatar: o.avatar || '', owner_pro: isPro(o),
+          owner_is_store: !!o.is_store, owner_ambassador: !!o.ambassador,
+          owner_is_founder: !!o.is_founder,
+          likes: likers.length, liked: likers.includes(u.id),
           comments: commentsOf[s.id] || [] }; }) };
   }
   if (seg[1] === 'shirt-social' && seg[2] && method === 'GET') {
@@ -426,7 +484,7 @@ async function sbApi(path, opts = {}) {
       await Promise.all([
         sb.from('likes').select('user_id').eq('shirt_id', seg[2]),
         sb.from('comments')
-          .select('id,shirt_id,user_id,body,created_at,author:profiles!comments_user_id_fkey(name,username,avatar)')
+          .select('id,shirt_id,user_id,body,created_at,author:profiles!comments_user_id_fkey(name,username,avatar,plan,pro_until,is_store,ambassador,is_founder)')
           .eq('shirt_id', seg[2]).order('created_at')]);
     if (likeErr) throw sbErr(likeErr);
     if (commentErr) throw sbErr(commentErr);
@@ -435,7 +493,9 @@ async function sbApi(path, opts = {}) {
       comments: (commentRows || []).map(c => ({ id: c.id, user_id: c.user_id,
         body: c.body, created_at: c.created_at,
         author: c.author ? { name: c.author.name, username: c.author.username,
-          avatar: c.author.avatar } : null })) };
+          avatar: c.author.avatar, plan: c.author.plan, pro_until: c.author.pro_until,
+          is_store: c.author.is_store, ambassador: c.author.ambassador,
+          is_founder: c.author.is_founder } : null })) };
   }
   if (seg[1] === 'shirt-photos' && seg[2]) {
     const u = await need();
@@ -818,7 +878,9 @@ async function shirtPost(s, owner) {
   const token = ++postToken;
   const own = !!(me && s.user_id === me.id);
   const o = owner || (own ? me : { name: s.owner_name, username: s.owner_username,
-    avatar: s.owner_avatar });
+    avatar: s.owner_avatar, plan: s.owner_pro ? 'pro' : 'free',
+    is_store: s.owner_is_store, ambassador: s.owner_ambassador,
+    is_founder: s.owner_is_founder });
   const histOwn = own && !!(sb && me); // editar história só na versão online logado
   const detail = (label, value) => value
     ? `<div class="postdetail"><span>${label}</span><b>${esc(value)}</b></div>` : '';
@@ -826,7 +888,7 @@ async function shirtPost(s, owner) {
   dlg.className = 'postdlg';
   dlg.innerHTML = `<article class="feedcard postcard" id="post-${s.id}">
     <div class="feedhead">${avatarHtml(o, true)}
-      <div class="grow"><b>${esc(o.name || o.username || 'Colecionador')}</b>
+      <div class="grow"><b>${esc(o.name || o.username || 'Colecionador')}</b>${userBadges(o)}
         ${o.username ? `<br><span class="mut">@${esc(o.username)}${s.created_at
           ? ' · ' + relTime(s.created_at) : ''}</span>` : ''}</div>
       <button type="button" id="postclose" aria-label="Fechar">✕</button></div>
@@ -1561,6 +1623,10 @@ async function marketScreen() {
   app.innerHTML = `<h1>Marketplace</h1>
     <p class="mut">Camisas à venda entre colecionadores. A negociação é direto com o vendedor
     pelo WhatsApp — nada é vendido nem pago dentro do app. Não pague adiantado sem conferir a camisa.</p>
+    <p class="mut">${isPro(me)
+      ? '⭐ Plano Pro: anúncios ilimitados.'
+      : `Plano gratuito: <b>${myActiveAds()} de ${FREE_AD_LIMIT} anúncios ativos</b>. ` +
+        'Pausar ou vender libera vaga; o Pro anuncia sem limite.'}</p>
     <div class="bar"><input type="search" id="mq" placeholder="Buscar time, temporada" value="${esc(mFilter.q)}">
       <select id="msize"><option value="">Todos os tamanhos</option>
       ${['P','M','G','GG','XGG'].map(s => `<option ${mFilter.size === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
@@ -1568,20 +1634,26 @@ async function marketScreen() {
       <button class="pri" id="newad">Anunciar camisa</button></div>
     <div id="mgrid"></div>`;
   const draw = () => {
-    const list = listings.filter(l => (!mFilter.mine || l.user_id === myId) &&
+    const list = sortListings(listings.filter(l => (!mFilter.mine || l.user_id === myId) &&
       (!mFilter.size || l.size === mFilter.size) &&
-      norm([l.team, l.season, l.type, l.city].join(' ')).includes(norm(mFilter.q)));
+      norm([l.team, l.season, l.type, l.city].join(' ')).includes(norm(mFilter.q))));
     $('#mgrid').innerHTML = list.length ? `<div class="grid">${list.map(l => `
       <div class="item"><div class="pic">${l.photo ? `<img src="${esc(l.photo)}" alt="" loading="lazy">` : '👕'}</div>
         <div class="info"><h3>${esc(l.team)}</h3>
+          ${isFeatured(l) ? '<span class="want featured">⭐ Destaque</span>' : ''}
           <div>${esc([l.season, l.type].filter(Boolean).join(' · '))}</div>
           <div class="mut">${esc([l.size && 'Tam. ' + l.size, l.cond, l.city].filter(Boolean).join(' · '))}</div>
           <div><b>${money(l.price) || 'Preço a combinar'}</b></div>
-          <div class="mut">por ${esc(l.seller_name)}${l.seller_username ? ' @' + esc(l.seller_username) : ''}</div>
+          <div class="mut">por ${esc(l.seller_name)}${userBadges({ plan: l.seller_plan, pro_until: l.seller_pro_until,
+            is_store: l.seller_is_store, ambassador: l.seller_ambassador,
+            is_founder: l.seller_is_founder })}${l.seller_username ? ' @' + esc(l.seller_username) : ''}</div>
           ${l.status !== 'ativo' ? `<span class="want ${l.status === 'vendido' ? 'sold' : 'paused'}">${esc(l.status)}</span>` : ''}
           <div class="row" style="margin-top:8px">
           ${l.user_id === myId
             ? `<button onclick="editListing(${l.id})">Editar</button>
+               ${isFeatured(l)
+                 ? `<span class="mut">⭐ Destaque até ${new Date(l.featured_until).toLocaleDateString('pt-BR')}</span>`
+                 : `<button onclick="featureSoon()">⭐ Destacar</button>`}
                <button onclick="listingStatus(${l.id},'${l.status === 'ativo' ? 'pausado' : 'ativo'}')">${l.status === 'ativo' ? 'Pausar' : 'Reativar'}</button>
                <button onclick="listingStatus(${l.id},'vendido')">Vendido</button>
                <button class="del" onclick="deleteListing(${l.id})">Excluir</button>`
@@ -1599,7 +1671,18 @@ async function marketScreen() {
   $('#newad').onclick = () => listingForm();
 }
 window.listingStatus = async (id, status) => {
-  await api('/api/listings/' + id, { method: 'PATCH', body: { status } }); render(); };
+  try { await api('/api/listings/' + id, { method: 'PATCH', body: { status } }); render(); }
+  catch (e) { alert(e.message); } };
+// Destaque ainda sem cobrança: botão mede interesse e avisa que vem aí.
+window.featureSoon = () => {
+  dlg.innerHTML = `<h2>⭐ Anúncio em destaque</h2>
+    <p>Em breve você vai poder destacar seu anúncio para ele aparecer
+    <b>no topo do marketplace</b>, com o selo Destaque, por 7 dias.</p>
+    <p class="mut">Estamos preparando essa novidade. Por enquanto, seu anúncio
+    segue normal e gratuito.</p>
+    <p class="row"><button class="pri" onclick="document.querySelector('#dlg').close()">Entendi</button></p>`;
+  if (!dlg.open) dlg.showModal();
+};
 window.deleteListing = async id => { if (confirm('Excluir este anúncio?')) {
   await api('/api/listings/' + id, { method: 'DELETE' }); render(); } };
 window.editListing = id => listingForm(listings.find(l => l.id === id));
@@ -1620,11 +1703,20 @@ function listingForm(l, fromShirt) {
       placeholder="5524999999999" value="${esc(l ? l.whatsapp : '')}"></label>
     ${l ? '' : `<label class="full">Foto<input id="lphoto" type="file" accept="image/*,.heic,.heif"></label>
     <img id="lprev" ${src.photo ? `src="${esc(src.photo)}"` : 'hidden'} style="max-height:220px;margin:auto;border-radius:10px">`}
+    ${l ? '' : `<p class="mut full" id="ladcount">${isPro(me)
+      ? '⭐ Plano Pro: anúncios ilimitados.'
+      : `Plano gratuito: ${myActiveAds()} de ${FREE_AD_LIMIT} anúncios ativos.`}</p>`}
     <p class="mut full">A negociação e o pagamento são entre você e o comprador, fora do app. Sem taxa.</p>
     <p class="err full" id="lerr"></p>
     <div class="row full"><button class="pri">${l ? 'Salvar' : 'Publicar anúncio'}</button>
       <button type="button" onclick="document.querySelector('#dlg').close()">Cancelar</button></div></form>`;
   dlg.showModal();
+  if (!l && sb && !isPro(me)) // contador certo mesmo vindo da postagem da camisa
+    api('/api/listings').then(r => { listings = r.listings; myId = r.myId;
+      const el = $('#ladcount'); if (!el) return;
+      el.textContent = `Plano gratuito: ${myActiveAds()} de ${FREE_AD_LIMIT} anúncios ativos.`;
+      if (myActiveAds() >= FREE_AD_LIMIT) $('#lerr').textContent = AD_LIMIT_MSG;
+    }).catch(() => {});
   const pf = $('#lphoto');
   if (pf) pf.onchange = async e => { const f = e.target.files[0]; if (!f) return;
     try { adPhoto = await photoToDataUrl(f);
@@ -1699,7 +1791,8 @@ const socialHtml = s => `<div class="social" data-social="${s.id}" data-owner="$
   </div>`;
 const feedCard = s => `<article class="feedcard" id="feed-${s.id}">
   <div class="feedhead">${avatarHtml({ avatar: s.owner_avatar }, true)}
-    <div class="grow"><button class="namelink" onclick="openUser('${esc(s.owner_username)}')"><b>${esc(s.owner_name || s.owner_username)}</b></button>
+    <div class="grow"><button class="namelink" onclick="openUser('${esc(s.owner_username)}')"><b>${esc(s.owner_name || s.owner_username)}</b></button>${userBadges({ plan: s.owner_pro ? 'pro' : 'free', is_store: s.owner_is_store,
+      ambassador: s.owner_ambassador, is_founder: s.owner_is_founder })}
       <span class="mut">${s.status === 'quero' ? 'adicionou à lista de desejos' : 'adicionou uma nova camisa'}</span><br>
       <span class="mut">@${esc(s.owner_username)} · ${relTime(s.created_at)}</span></div></div>
   <button type="button" class="feedpicbtn" onclick="openFeedShirt(${s.id})"
@@ -1714,10 +1807,12 @@ const feedCard = s => `<article class="feedcard" id="feed-${s.id}">
 </article>`;
 window.openFeedShirt = id => { const s = feedShirts.get(id);
   if (s) shirtPost(s, { id: s.user_id, name: s.owner_name,
-    username: s.owner_username, avatar: s.owner_avatar }); };
+    username: s.owner_username, avatar: s.owner_avatar,
+    plan: s.owner_pro ? 'pro' : 'free', is_store: s.owner_is_store,
+    ambassador: s.owner_ambassador, is_founder: s.owner_is_founder }); };
 const commentHtml = (c, s) => `<div class="comment" data-comment="${c.id}">
   ${avatarHtml(c.author, true)}
-  <div class="grow"><b>${esc(c.author ? c.author.name : 'Colecionador')}</b>
+  <div class="grow"><b>${esc(c.author ? c.author.name : 'Colecionador')}</b>${userBadges(c.author)}
     <span class="mut">${c.author && c.author.username ? '@' + esc(c.author.username) + ' · ' : ''}${relTime(c.created_at)}</span><br>
     ${esc(c.body)}</div>
   ${me && (c.user_id === me.id || (s && s.user_id === me.id))
@@ -1786,7 +1881,7 @@ window.deleteComment = async (commentId, shirtId) => {
 const personRow = u => `<div class="person">${avatarHtml(u, true)}
   <button class="grow" style="border:0;background:none;text-align:left;padding:0"
     onclick="openUser('${esc(u.username)}')">
-    <b>${esc(u.name)}</b><br><span class="mut">@${esc(u.username || '')}
+    <b>${esc(u.name)}</b>${userBadges(u)}<br><span class="mut">@${esc(u.username || '')}
     ${u.favoriteTeam ? ' · torce para o ' + esc(u.favoriteTeam) : ''} · ${u.followers} seguidores</span></button>
   ${u.isMe ? '' : `<button class="${u.following ? '' : 'pri'}"
     onclick="toggleFollow('${u.id}', ${u.following})">${u.following ? 'Seguindo' : 'Seguir'}</button>`}</div>`;
@@ -1806,7 +1901,7 @@ async function publicProfile(username) {
     profileCtx = { owner: u, shirts: r.shirts || [] };
     app.innerHTML = `<p><button onclick="${me ? 'viewUser=null;history.replaceState(null,\'\',\'/\');render()' : "location.href='/'"}">${me ? '← Voltar' : 'Acervo de camisas'}</button></p>
       <div class="card"><div class="row">${avatarHtml(u)}
-        <div><h1 style="font-size:1.5rem">${esc(u.name)}</h1>
+        <div><h1 style="font-size:1.5rem">${esc(u.name)}${userBadges(u)}</h1>
         <p class="mut">@${esc(u.username || '')}${u.favoriteTeam ? ' · torce para o ' + esc(u.favoriteTeam) : ''}</p>
         <p class="mut">${u.followers} seguidores · ${u.following} seguindo</p></div>
         ${u.isMe ? '' : me ? `<button class="${u.following ? '' : 'pri'}"
@@ -1830,11 +1925,14 @@ async function perfilScreen() {
     api('/api/users/' + encodeURIComponent(me.username)).catch(() => null)]);
   app.innerHTML = `<h1>Perfil</h1>
     <div class="card"><div class="row">${avatarHtml(me)}
-      <div><h2 style="margin:0">${esc(me.name)}</h2>
+      <div><h2 style="margin:0">${esc(me.name)}${userBadges(me)}</h2>
       <p class="mut">@${esc(me.username || '')} · ${esc(me.email)}</p>
       <p class="mut">${me.favoriteTeam ? 'Torce para o ' + esc(me.favoriteTeam) + ' · ' : ''}
         ${me.followers} seguidores · ${me.following} seguindo</p>
-      <span class="badge">Plano Gratuito · tudo liberado</span></div></div>
+      <span class="badge">${isPro(me)
+        ? '⭐ Plano Pro · anúncios ilimitados' +
+          (me.proUntil ? ' até ' + new Date(me.proUntil).toLocaleDateString('pt-BR') : '')
+        : `Plano Gratuito · até ${FREE_AD_LIMIT} anúncios ativos no marketplace`}</span></div></div>
       <p class="mut">${stats.tenho} camisas · ${stats.quero} na lista de desejos ·
         valor estimado ${money(stats.totalEst) || 'R$ 0'}</p>
       <p class="mut">Link público: <a href="${esc(publicLink(me.username))}">${esc(publicLink(me.username))}</a></p>
