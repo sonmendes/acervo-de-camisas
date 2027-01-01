@@ -989,7 +989,7 @@ function shirtForm(s) {
       <a id="find" target="_blank" rel="noopener" href="https://www.footballkitarchive.com/pt/">Procurar o modelo no site ↗</a>
       <label style="margin-top:8px">Cole aqui o link da camisa
         <input id="link" value="${v('link')}" placeholder="https://www.footballkitarchive.com/pt/..."></label>
-      <span class="mut" id="lm">O link preenche time, temporada, modelo e importa a foto.</span>
+      <span class="mut" id="lm">O link preenche time, temporada e modelo.</span>
     </div>
     <label class="full">Time ou seleção<input id="team" required value="${v('team')}"></label>
     <label>Temporada<input id="season" placeholder="2019 ou 2019/20" value="${v('season')}"></label>
@@ -1031,26 +1031,9 @@ function shirtForm(s) {
     $('#find').href = q ? 'https://www.google.com/search?q=' +
       encodeURIComponent('site:footballkitarchive.com ' + q) : 'https://www.footballkitarchive.com/pt/'; };
   $('#team').oninput = $('#season').oninput = findUrl; findUrl();
-  let fkaTimer = null, fkaLast = '', photoManual = false;
-  const importFkaPhoto = async url => {
-    if (url === fkaLast || photoManual) return; fkaLast = url;
-    $('#lm').textContent = 'Preenchido pelo link. Buscando a foto…';
-    try {
-      const r = await fetch('/api/fka-photo?url=' + encodeURIComponent(url));
-      if (!r.ok) throw new Error();
-      await setPhoto(await r.blob());
-      if (photoData) $('#lm').textContent = 'Foto importada do link. Confira!';
-      else throw new Error();
-    } catch {
-      if (fkaLast === url) fkaLast = '';
-      $('#lm').textContent = 'Preenchido pelo link, mas não consegui importar a foto. Escolha a foto abaixo.';
-    } };
   $('#link').oninput = () => { const r = parseFka($('#link').value);
     if (r) { $('#team').value = r.team; $('#season').value = r.season; $('#type').value = r.type;
-      $('#lm').textContent = 'Preenchido pelo link. Confira os acentos e detalhes.'; findUrl();
-      clearTimeout(fkaTimer);
-      const url = $('#link').value.trim();
-      fkaTimer = setTimeout(() => importFkaPhoto(url), 600); }
+      $('#lm').textContent = 'Preenchido pelo link. Confira os acentos e detalhes.'; findUrl(); }
     else $('#lm').textContent = $('#link').value ? 'Não consegui ler esse link. Preencha à mão.' : ''; };
   const setPhoto = async file => {
     try { photoData = await photoToDataUrl(file); photoOrig = null;
@@ -1058,9 +1041,9 @@ function shirtForm(s) {
       $('#std').hidden = $('#mock').hidden = false; $('#undo').hidden = true;
       $('#sm').textContent = ''; }
     catch { $('#sm').textContent = PHOTO_ERR; } };
-  $('#photo').onchange = e => e.target.files[0] && (photoManual = true, setPhoto(e.target.files[0]));
+  $('#photo').onchange = e => e.target.files[0] && setPhoto(e.target.files[0]);
   dlg.onpaste = e => { const f = [...e.clipboardData.files].find(x => x.type.startsWith('image/'));
-    if (f) { e.preventDefault(); photoManual = true; setPhoto(f); } };
+    if (f) { e.preventDefault(); setPhoto(f); } };
   const process = mode => async () => {
     $('#sm').textContent = 'Processando…';
     try { const out = await cutoutPhoto($('#prev').src, mode);
