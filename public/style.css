@@ -178,6 +178,34 @@ border-radius:4px;padding:0 6px;font-size:.72rem;font-weight:800;letter-spacing:
 .selo-embaixador{background:#0b6b43;color:#fff}
 body.dark .selo-fundador{background:#f2c230;color:#14231c}
 
+/* Marketplace: várias fotos por anúncio (capa no card, galeria ao abrir) */
+.picbtn{position:relative;display:block;width:100%;border:0;background:none;
+padding:0;border-radius:0;text-align:inherit}
+.picbtn .pic{display:grid}
+.photocount{position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,.62);
+color:#fff;border-radius:999px;padding:2px 9px;font-size:.82rem;font-weight:700}
+.gallery{margin:10px 0}
+.gmain{display:block;width:100%;border:0;background:var(--bg);padding:0;
+border-radius:12px;overflow:hidden}
+.gmain img{width:100%;height:min(56dvh,520px);object-fit:cover;display:block}
+.gempty{display:grid;place-items:center;height:220px;font-size:4rem;color:var(--mut)}
+.gnav{justify-content:space-between;margin-top:8px}
+.gthumbs{display:flex;gap:8px;overflow-x:auto;padding:8px 2px 2px}
+.gthumb{flex:none;width:64px;height:64px;padding:0;border:2px solid transparent;
+border-radius:10px;overflow:hidden;background:var(--bg)}
+.gthumb img{width:100%;height:100%;object-fit:cover;display:block}
+.gthumb.on{border-color:var(--acc)}
+.lphotohint{margin:6px 0;font-size:.9rem}
+.lphotostatus{margin:6px 0 0;min-height:1.2em}
+.lthumbs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(104px,100%),1fr));gap:8px}
+.lthumb{position:relative;margin:0;min-width:0}
+.lthumb>img{width:100%;aspect-ratio:1;object-fit:cover;display:block;border-radius:10px}
+.capabadge{position:absolute;top:6px;left:6px;background:var(--tag);color:#14231c;
+border-radius:999px;padding:1px 8px;font-size:.75rem;font-weight:800}
+.thumbbtns{display:flex;gap:4px;margin-top:4px}
+.thumbbtns button{flex:1 1 0;padding:5px 0;border-radius:8px;line-height:1.1}
+.thumbbtns button:disabled{opacity:.35;cursor:default}
+
 /* Cabeçalho de perfil: avatar + texto com largura normal; ação nunca espreme */
 .profilehead{display:grid;grid-template-columns:84px minmax(0,1fr) auto;
 align-items:start;gap:14px}

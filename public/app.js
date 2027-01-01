@@ -63,6 +63,17 @@ const sortListings = list => [...list].sort((a, b) =>
   (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0));
 const myActiveAds = () =>
   listings.filter(l => l.user_id === myId && l.status === 'ativo').length;
+// Fotos do anúncio: lista ordenada (photos), primeira = capa. Anúncio
+// antigo só tem photo (capa) — vira lista de 1. Se photo estiver fora
+// da lista (dado inconsistente), ela entra na frente, como capa.
+const listingPhotos = l => {
+  const list = (Array.isArray(l && l.photos) ? l.photos : [])
+    .filter(p => typeof p === 'string' && p.trim()).map(p => p.trim());
+  const cover = l && typeof l.photo === 'string' ? l.photo.trim() : '';
+  if (cover && !list.includes(cover)) list.unshift(cover);
+  return [...new Set(list)];
+};
+const listingCover = l => listingPhotos(l)[0] || '';
 async function copyText(text, btn) {
   try { await navigator.clipboard.writeText(text); }
   catch { const t = document.createElement('textarea'); t.value = text;
@@ -291,6 +302,18 @@ async function sbUpload(dataUrl) {
   if (error) throw sbErr(error);
   return sb.storage.from('fotos').getPublicUrl(path).data.publicUrl;
 }
+// Sobe várias fotos EM SEQUÊNCIA (sem limite de quantidade): foto já
+// hospedada (URL) passa direto; foto nova (dataURL) vai pro Storage.
+async function sbUploadMany(photos, onProgress) {
+  const urls = [];
+  const list = (Array.isArray(photos) ? photos : [])
+    .filter(p => typeof p === 'string' && p.trim());
+  for (let i = 0; i < list.length; i++) {
+    if (onProgress) onProgress(`Enviando foto ${i + 1} de ${list.length}…`);
+    urls.push(await sbUpload(list[i].trim()));
+  }
+  return [...new Set(urls.filter(Boolean))];
+}
 async function sbMe() {
   const u = await sbUser(); if (!u) return { user: null, google: true };
   const p = await sbEnsureProfile(u);
@@ -416,6 +439,7 @@ async function sbApi(path, opts = {}) {
       .order('created_at', { ascending: false });
     if (error) throw sbErr(error);
     return { myId: u.id, listings: sortListings(data.map(l => ({ ...l,
+      photos: listingPhotos(l), photo: listingCover(l),
       seller_name: l.seller ? l.seller.name : '', seller_username: l.seller ? l.seller.username : '',
       seller_plan: l.seller ? l.seller.plan : 'free',
       seller_pro_until: l.seller ? l.seller.pro_until : null,
@@ -449,13 +473,29 @@ async function sbApi(path, opts = {}) {
     if (whats.length < 10) throw new Error('Informe seu WhatsApp com DDD (ex.: 5524999999999).');
     const row = { team: b.team, season: b.season || '', type: b.type || '', size: b.size || '',
       cond: b.cond || '', price: b.price ?? null, city: b.city || '', whatsapp: whats };
+    // Fotos: várias, sem limite máximo, mínimo 1. Aceita a lista nova
+    // (photos), a foto única antiga (photo) e a foto da camisa de origem.
+    // photo fica sincronizada com a primeira (capa) p/ leitura antiga.
+    let photosIn = Array.isArray(b.photos) ? b.photos
+      : (b.photo ? [b.photo] : null);
+    if (method === 'POST' && !(photosIn && photosIn.length) && b.shirtId) {
+      const { data: sh } = await sb.from('shirts').select('photo').eq('id', b.shirtId).maybeSingle();
+      if (sh && sh.photo) photosIn = [sh.photo];
+    }
+    if (b.shirtId) row.shirt_id = b.shirtId;
+    if ((photosIn !== null || method === 'POST') &&
+        !(photosIn || []).some(p => typeof p === 'string' && p.trim()))
+      throw new Error('Adicione pelo menos 1 foto da camisa para publicar o anúncio.');
+    if (method === 'POST') await checkAdLimit();
+    if (photosIn !== null || method === 'POST') {
+      const urls = await sbUploadMany(photosIn || [],
+        typeof b._onProgress === 'function' ? b._onProgress : null);
+      if (!urls.length)
+        throw new Error('Adicione pelo menos 1 foto da camisa para publicar o anúncio.');
+      row.photos = urls;
+      row.photo = urls[0];
+    }
     if (method === 'POST') {
-      await checkAdLimit();
-      if (b.photo) row.photo = await sbUpload(b.photo);
-      else if (b.shirtId) {
-        const { data: sh } = await sb.from('shirts').select('photo').eq('id', b.shirtId).maybeSingle();
-        row.photo = sh ? sh.photo : ''; row.shirt_id = b.shirtId;
-      }
       const { error } = await sb.from('listings').insert({ ...row, user_id: u.id });
       if (error) throw sbErr(error); return { ok: true };
     }
@@ -1764,9 +1804,12 @@ async function marketScreen() {
     const list = sortListings(listings.filter(l => (!mFilter.mine || l.user_id === myId) &&
       (!mFilter.size || l.size === mFilter.size) &&
       norm([l.team, l.season, l.type, l.city].join(' ')).includes(norm(mFilter.q))));
-    $('#mgrid').innerHTML = list.length ? `<div class="grid">${list.map(l => `
-      <div class="item"><div class="pic">${l.photo ? `<img src="${esc(l.photo)}" alt="" loading="lazy">` : '👕'}</div>
-        <div class="info"><h3>${esc(l.team)}</h3>
+    $('#mgrid').innerHTML = list.length ? `<div class="grid">${list.map(l => { const ph = listingPhotos(l); return `
+      <div class="item"><button type="button" class="picbtn" onclick="openListing(${l.id})"
+          aria-label="Abrir anúncio ${esc(l.team)}${ph.length > 1 ? ` (${ph.length} fotos)` : ''}">
+          <span class="pic">${ph[0] ? `<img src="${esc(ph[0])}" alt="" loading="lazy">` : '👕'}</span>
+          ${ph.length > 1 ? `<span class="photocount">📷 ${ph.length}</span>` : ''}</button>
+        <div class="info"><h3><button type="button" class="namelink" onclick="openListing(${l.id})">${esc(l.team)}</button></h3>
           ${isFeatured(l) ? '<span class="want featured">⭐ Destaque</span>' : ''}
           <div>${esc([l.season, l.type].filter(Boolean).join(' · '))}</div>
           <div class="mut">${esc([l.size && 'Tam. ' + l.size, l.cond, l.city].filter(Boolean).join(' · '))}</div>
@@ -1787,7 +1830,7 @@ async function marketScreen() {
             : `<a target="_blank" rel="noopener" href="https://wa.me/${esc(l.whatsapp)}?text=${encodeURIComponent(
                 `Oi! Vi seu anúncio no Acervo de camisas: ${l.team} ${l.season || ''} ${l.type || ''}. Ainda está disponível?`)}">
                <button class="pri">Chamar no WhatsApp</button></a>`}
-          </div></div></div>`).join('')}</div>`
+          </div></div></div>`; }).join('')}</div>`
       : `<div class="empty"><h2>Nenhum anúncio aqui ainda</h2>
          <p class="mut">Seja o primeiro: toque em “Anunciar camisa”.</p></div>`;
   };
@@ -1797,6 +1840,71 @@ async function marketScreen() {
   $('#mmine').onclick = () => { mFilter.mine = !mFilter.mine; render(); };
   $('#newad').onclick = () => listingForm();
 }
+// Abrir o anúncio: galeria com todas as fotos (setas, miniaturas e
+// toque na foto grande amplia no lightbox, igual à história da camisa).
+window.openListing = id => {
+  const l = listings.find(x => x.id === id);
+  if (!l) return;
+  const photos = listingPhotos(l);
+  let cur = 0;
+  const mine = l.user_id === myId;
+  dlg.className = '';
+  dlg.innerHTML = `<h2>${esc(l.team)}</h2>
+    ${isFeatured(l) ? '<span class="want featured">⭐ Destaque</span>' : ''}
+    ${l.status !== 'ativo' ? `<span class="want ${l.status === 'vendido' ? 'sold' : 'paused'}">${esc(l.status)}</span>` : ''}
+    <div class="gallery">
+      <button type="button" class="gmain" id="gmain"
+        aria-label="Ampliar foto do anúncio">
+        ${photos.length ? `<img id="gimg" src="${esc(photos[0])}" alt="Foto da camisa ${esc(l.team)}">` : '<span class="gempty">👕</span>'}
+      </button>
+      ${photos.length > 1 ? `<div class="row gnav">
+        <button type="button" id="gprev" aria-label="Foto anterior">‹ Anterior</button>
+        <span class="mut" id="gcount">1 de ${photos.length}</span>
+        <button type="button" id="gnext" aria-label="Próxima foto">Próxima ›</button></div>
+      <div class="gthumbs">${photos.map((p, i) =>
+        `<button type="button" class="gthumb${i === 0 ? ' on' : ''}" data-gi="${i}"
+          aria-label="Ver foto ${i + 1} de ${photos.length}">
+          <img src="${esc(p)}" alt="" loading="lazy"></button>`).join('')}</div>` : ''}
+    </div>
+    <div>${esc([l.season, l.type].filter(Boolean).join(' · '))}</div>
+    <div class="mut">${esc([l.size && 'Tam. ' + l.size, l.cond, l.city].filter(Boolean).join(' · '))}</div>
+    <p><b>${money(l.price) || 'Preço a combinar'}</b></p>
+    <p class="mut">por ${esc(l.seller_name)}${userBadges({ plan: l.seller_plan,
+      pro_until: l.seller_pro_until, is_store: l.seller_is_store,
+      ambassador: l.seller_ambassador, is_founder: l.seller_is_founder })}${
+      l.seller_username ? ' @' + esc(l.seller_username) : ''}</p>
+    <div class="row">
+      ${mine ? `<button type="button" class="pri" id="gedit">Editar anúncio</button>`
+        : `<a target="_blank" rel="noopener" href="https://wa.me/${esc(l.whatsapp)}?text=${encodeURIComponent(
+            `Oi! Vi seu anúncio no Acervo de camisas: ${l.team} ${l.season || ''} ${l.type || ''}. Ainda está disponível?`)}">
+           <button type="button" class="pri">Chamar no WhatsApp</button></a>`}
+      <button type="button" onclick="document.querySelector('#dlg').close()">Fechar</button>
+    </div>`;
+  if (!dlg.open) dlg.showModal();
+  const show = i => {
+    if (!photos.length) return;
+    cur = (i + photos.length) % photos.length;
+    const img = $('#gimg'); if (img) img.src = photos[cur];
+    const count = $('#gcount'); if (count) count.textContent = `${cur + 1} de ${photos.length}`;
+    dlg.querySelectorAll('.gthumb').forEach((t, j) => t.classList.toggle('on', j === cur));
+  };
+  const prev = $('#gprev'), next = $('#gnext');
+  if (prev) prev.onclick = () => show(cur - 1);
+  if (next) next.onclick = () => show(cur + 1);
+  dlg.querySelectorAll('.gthumb').forEach(t =>
+    t.onclick = () => show(+t.dataset.gi));
+  const main = $('#gmain');
+  if (main && photos.length) main.onclick = () => {
+    const lb = document.createElement('div'); lb.className = 'lightbox';
+    lb.innerHTML = `<button type="button" class="lbclose" aria-label="Fechar">✕</button>
+      <img src="${esc(photos[cur])}" alt="Foto ampliada da camisa ${esc(l.team)}">
+      ${photos.length > 1 ? `<p>Foto ${cur + 1} de ${photos.length}</p>` : ''}`;
+    lb.onclick = () => lb.remove();
+    dlg.append(lb);
+  };
+  const edit = $('#gedit');
+  if (edit) edit.onclick = () => listingForm(l);
+};
 window.listingStatus = async (id, status) => {
   try { await api('/api/listings/' + id, { method: 'PATCH', body: { status } }); render(); }
   catch (e) { alert(e.message); } };
@@ -1813,10 +1921,15 @@ window.featureSoon = () => {
 window.deleteListing = async id => { if (confirm('Excluir este anúncio?')) {
   await api('/api/listings/' + id, { method: 'DELETE' }); render(); } };
 window.editListing = id => listingForm(listings.find(l => l.id === id));
-let adPhoto = null;
 function listingForm(l, fromShirt) {
-  adPhoto = null;
   const src = l || fromShirt || {};
+  // Fotos do anúncio: várias, sem limite máximo (mínimo 1 p/ publicar).
+  // Editar carrega as atuais; anunciar a partir da camisa já traz a
+  // foto dela como primeira (capa). A primeira da lista é sempre a capa.
+  let adPhotos = l ? listingPhotos(l)
+    : (fromShirt && fromShirt.photo ? [fromShirt.photo] : []);
+  let reading = false;
+  dlg.className = '';
   dlg.innerHTML = `<form id="lf"><h2 class="full">${l ? 'Editar anúncio' : 'Anunciar camisa'}</h2>
     <label class="full">Time<input id="lteam" required value="${esc(src.team || '')}"></label>
     <label>Temporada<input id="lseason" value="${esc(src.season || '')}"></label>
@@ -1828,37 +1941,121 @@ function listingForm(l, fromShirt) {
     <label>Cidade/UF<input id="lcity" value="${esc(l ? l.city : '')}" placeholder="Angra dos Reis/RJ"></label>
     <label class="full">Seu WhatsApp (com DDD)<input id="lwhats" required inputmode="tel"
       placeholder="5524999999999" value="${esc(l ? l.whatsapp : '')}"></label>
-    ${l ? '' : `<label class="full">Foto<input id="lphoto" type="file" accept="image/*,image/heic,image/heif,image/heic-sequence,image/heif-sequence,.heic,.heif,.heics,.heifs"></label>
-    <img id="lprev" ${src.photo ? `src="${esc(src.photo)}"` : 'hidden'} style="max-height:220px;margin:auto;border-radius:10px">`}
+    <div class="full">
+      <label>Fotos da camisa *<input id="lphoto" type="file" multiple
+        accept="image/*,image/heic,image/heif,image/heic-sequence,image/heif-sequence,.heic,.heif,.heics,.heifs"></label>
+      <p class="mut lphotohint">Adicione quantas fotos quiser — frente, costas, detalhes, etiqueta…
+        A primeira é a capa do anúncio. Toque em ★ para tornar outra foto a capa.</p>
+      <div id="lthumbs" class="lthumbs"></div>
+      <p class="mut lphotostatus" id="lphotostatus" aria-live="polite"></p>
+    </div>
     ${l ? '' : `<p class="mut full" id="ladcount">${isPro(me)
       ? '⭐ Plano Pro: anúncios ilimitados.'
       : `Plano gratuito: ${myActiveAds()} de ${FREE_AD_LIMIT} anúncios ativos.`}</p>`}
     <p class="mut full">A negociação e o pagamento são entre você e o comprador, fora do app. Sem taxa.</p>
     <p class="err full" id="lerr"></p>
-    <div class="row full"><button class="pri">${l ? 'Salvar' : 'Publicar anúncio'}</button>
+    <div class="row full"><button class="pri" id="lsubmit">${l ? 'Salvar' : 'Publicar anúncio'}</button>
       <button type="button" onclick="document.querySelector('#dlg').close()">Cancelar</button></div></form>`;
-  dlg.showModal();
+  if (!dlg.open) dlg.showModal();
   if (!l && sb && !isPro(me)) // contador certo mesmo vindo da postagem da camisa
     api('/api/listings').then(r => { listings = r.listings; myId = r.myId;
       const el = $('#ladcount'); if (!el) return;
       el.textContent = `Plano gratuito: ${myActiveAds()} de ${FREE_AD_LIMIT} anúncios ativos.`;
       if (myActiveAds() >= FREE_AD_LIMIT) $('#lerr').textContent = AD_LIMIT_MSG;
     }).catch(() => {});
+  const thumbs = $('#lthumbs'), status = $('#lphotostatus'), submit = $('#lsubmit');
+  const drawThumbs = () => {
+    thumbs.innerHTML = adPhotos.length ? adPhotos.map((p, i) => `
+      <figure class="lthumb">
+        <img src="${esc(p)}" alt="Foto ${i + 1} do anúncio">
+        ${i === 0 ? '<span class="capabadge">Capa</span>' : ''}
+        <div class="thumbbtns">
+          <button type="button" data-act="left" data-i="${i}" ${i === 0 ? 'disabled' : ''}
+            title="Mover para a esquerda" aria-label="Mover foto ${i + 1} para a esquerda">‹</button>
+          <button type="button" data-act="cover" data-i="${i}" ${i === 0 ? 'disabled' : ''}
+            title="Tornar capa" aria-label="Tornar foto ${i + 1} a capa">★</button>
+          <button type="button" data-act="right" data-i="${i}" ${i === adPhotos.length - 1 ? 'disabled' : ''}
+            title="Mover para a direita" aria-label="Mover foto ${i + 1} para a direita">›</button>
+          <button type="button" data-act="del" data-i="${i}"
+            title="Remover foto" aria-label="Remover foto ${i + 1}">✕</button>
+        </div>
+      </figure>`).join('')
+      : '<p class="mut">Nenhuma foto ainda — adicione pelo menos 1 foto da camisa.</p>';
+    status.textContent = adPhotos.length
+      ? `${adPhotos.length} foto${adPhotos.length === 1 ? '' : 's'} no anúncio.`
+      : '';
+  };
+  drawThumbs();
+  thumbs.onclick = e => {
+    const btn = e.target.closest('button[data-act]');
+    if (!btn || btn.disabled || reading) return;
+    const i = +btn.dataset.i;
+    if (btn.dataset.act === 'del') adPhotos.splice(i, 1);
+    else if (btn.dataset.act === 'cover') adPhotos.unshift(adPhotos.splice(i, 1)[0]);
+    else if (btn.dataset.act === 'left' && i > 0)
+      [adPhotos[i - 1], adPhotos[i]] = [adPhotos[i], adPhotos[i - 1]];
+    else if (btn.dataset.act === 'right' && i < adPhotos.length - 1)
+      [adPhotos[i + 1], adPhotos[i]] = [adPhotos[i], adPhotos[i + 1]];
+    $('#lerr').textContent = '';
+    drawThumbs();
+  };
   const pf = $('#lphoto');
-  if (pf) pf.onchange = async e => { const f = e.target.files[0]; if (!f) return;
-    try { adPhoto = await photoToDataUrl(f, m => $('#lerr').textContent = m);
-      $('#lprev').src = adPhoto; $('#lprev').hidden = false; $('#lerr').textContent = ''; }
-    catch { $('#lerr').textContent = PHOTO_ERR; } };
+  pf.onchange = async e => {
+    const files = [...e.target.files];
+    e.target.value = ''; // permite escolher a mesma foto de novo depois
+    if (!files.length || reading) return;
+    reading = true;
+    pf.disabled = true; submit.disabled = true;
+    $('#lerr').textContent = '';
+    const failed = [];
+    // Uma por vez, com progresso: várias fotos HEIF de uma vez travariam
+    // o celular se convertessem todas ao mesmo tempo. Sem teto de fotos.
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      const label = `Lendo foto ${i + 1} de ${files.length}…`;
+      status.textContent = label;
+      try {
+        const dataUrl = await photoToDataUrl(f,
+          m => { status.textContent = `Foto ${i + 1} de ${files.length}: ${m}`; });
+        adPhotos.push(dataUrl);
+        drawThumbs();
+      } catch (err) {
+        console.warn('[anúncio] foto não lida', f.name, err);
+        failed.push(f.name || `foto ${i + 1}`);
+      }
+    }
+    reading = false;
+    pf.disabled = false; submit.disabled = false;
+    drawThumbs();
+    if (failed.length)
+      $('#lerr').textContent = `Não consegui ler ${failed.length === 1 ? 'esta foto' : 'estas fotos'}: ` +
+        failed.join(', ') + '. ' + (adPhotos.length
+          ? 'As outras foram adicionadas — tente tirar um print da que falhou e subir o print.'
+          : 'Tente tirar um print dela e subir o print — ou escolha outra foto.');
+  };
   $('#lf').onsubmit = async e => { e.preventDefault();
+    if (reading) return;
+    if (!adPhotos.length) {
+      $('#lerr').textContent = 'Adicione pelo menos 1 foto da camisa para publicar o anúncio.';
+      pf.focus();
+      return;
+    }
     const b = { team: $('#lteam').value, season: $('#lseason').value, type: $('#ltype').value,
       size: $('#lsize').value, cond: $('#lcond').value,
       price: $('#lprice').value === '' ? null : +$('#lprice').value,
-      city: $('#lcity').value, whatsapp: $('#lwhats').value };
-    if (!l) { if (adPhoto) b.photo = adPhoto; if (fromShirt) b.shirtId = fromShirt.id; }
+      city: $('#lcity').value, whatsapp: $('#lwhats').value,
+      photos: [...adPhotos], photo: adPhotos[0],
+      _onProgress: m => { status.textContent = m; } };
+    if (fromShirt) b.shirtId = fromShirt.id;
+    submit.disabled = true;
+    submit.textContent = l ? 'Salvando…' : 'Publicando…';
+    $('#lerr').textContent = '';
     try { await api(l ? '/api/listings/' + l.id : '/api/listings',
         { method: l ? 'PUT' : 'POST', body: b });
       dlg.close(); tab = 'market'; render();
-    } catch (err) { $('#lerr').textContent = err.message; } };
+    } catch (err) { $('#lerr').textContent = err.message;
+      submit.disabled = false;
+      submit.textContent = l ? 'Salvar' : 'Publicar anúncio'; } };
 }
 
 // ---------- seguindo / usuários ----------
