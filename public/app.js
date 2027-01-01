@@ -297,13 +297,15 @@ async function sbApi(path, opts = {}) {
       .eq('username', decodeURIComponent(seg[2]).toLowerCase()).maybeSingle();
     if (error) throw sbErr(error);
     if (!p) throw new Error('Usuário não encontrado.');
-    const [counts, fol, followers, following] = await Promise.all([sbCounts(p.id),
+    const [counts, fol, folBack, followers, following] = await Promise.all([sbCounts(p.id),
       sb.from('follows').select('*').eq('follower_id', u.id).eq('following_id', p.id),
+      sb.from('follows').select('*').eq('follower_id', p.id).eq('following_id', u.id),
       sb.from('follows').select('follower_id').eq('following_id', p.id),
       sb.from('follows').select('following_id').eq('follower_id', p.id)]);
     const isMe = p.id === u.id, followingHim = (fol.data || []).length > 0;
+    const mutual = followingHim && (folBack.data || []).length > 0; // follow mútuo libera até 'private'
     let shirtsList = null;
-    if (isMe || p.privacy === 'public' || (p.privacy === 'followers' && followingHim)) {
+    if (isMe || mutual || p.privacy === 'public' || (p.privacy === 'followers' && followingHim)) {
       const { data } = await sb.from('shirts').select('*').eq('user_id', p.id).order('created_at');
       shirtsList = (data || []).map(sbMapShirt);
     }
@@ -460,7 +462,7 @@ async function acervoScreen() {
       <p>👀 Você já tem <b>${seguidores} seguidor${seguidores === 1 ? '' : 'es'}</b>
         querendo acompanhar seu acervo! ${me.privacy === 'followers'
           ? 'Hoje só quem te segue vê suas camisas — deixe público pra todo mundo ver pelo seu link.'
-          : 'Seu acervo está privado — mude a privacidade pra eles verem suas camisas.'}</p>
+          : 'Seu acervo está privado — hoje só vê quem você segue de volta. Deixe público pra todo mundo ver pelo seu link.'}</p>
       <p class="row"><button class="pri" id="privpublic">Deixar público</button>
         <button id="privlater">Agora não</button></p>
       <p class="err" id="priverr"></p>
@@ -1177,7 +1179,7 @@ async function publicProfile(username) {
           : '<button class="pri" onclick="location.href=\'/\'">Criar minha conta grátis</button>'}
       </div></div>
       <h2>Acervo</h2>
-      ${r.shirts === null ? '<div class="empty"><p class="mut">Acervo privado. Siga para acompanhar, se o dono liberar para seguidores.</p></div>'
+      ${r.shirts === null ? '<div class="empty"><p class="mut">Acervo privado. Vocês precisam se seguir mutuamente para um ver o acervo do outro.</p></div>'
         : r.shirts.length ? `<div class="grid">${r.shirts.map(s => shirtCard(s)).join('')}</div>`
         : '<p class="mut">Nenhuma camisa cadastrada ainda.</p>'}
       ${me ? `<h2>Seguidores</h2>${r.followersList.map(personRow).join('') || '<p class="mut">—</p>'}
@@ -1212,7 +1214,7 @@ async function perfilScreen() {
       <datalist id="teams2">${['Flamengo','Corinthians','São Paulo','Palmeiras','Santos','Grêmio','Internacional','Atlético Mineiro','Cruzeiro','Botafogo','Fluminense','Vasco','Bahia','Fortaleza','Angra dos Reis EC','Borussia Dortmund','Real Madrid','Barcelona'].map(t => `<option value="${t}">`).join('')}</datalist>
       <label>E-mail (não pode mudar)<input value="${esc(me.email)}" disabled></label>
       <label>Privacidade do acervo<select id="pprivacy">
-        <option value="private" ${me.privacy === 'private' ? 'selected' : ''}>Privado (só eu)</option>
+        <option value="private" ${me.privacy === 'private' ? 'selected' : ''}>Privado (só eu + follow mútuo)</option>
         <option value="followers" ${me.privacy === 'followers' ? 'selected' : ''}>Só seguidores</option>
         <option value="public" ${me.privacy === 'public' ? 'selected' : ''}>Público</option></select></label>
       <p class="err full" id="perr"></p>
