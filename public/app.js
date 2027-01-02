@@ -2298,9 +2298,9 @@ window.deleteComment = async (commentId, shirtId) => {
     if (fs && fs.comments) fs.comments = fs.comments.filter(c => c.id !== commentId);
   } catch (e) { alert(e.message); }
 };
-const personRow = u => `<div class="person">${avatarHtml(u, true)}
+const personRow = (u, closeFirst) => `<div class="person">${avatarHtml(u, true)}
   <button class="grow" style="border:0;background:none;text-align:left;padding:0"
-    onclick="openUser('${esc(u.username)}')">
+    onclick="${closeFirst ? "document.querySelector('#dlg').close();" : ''}openUser('${esc(u.username)}')">
     <b>${esc(u.name)}</b>${userBadges(u)}<br><span class="mut">@${esc(u.username || '')}
     ${u.favoriteTeam ? ' · torce para o ' + esc(u.favoriteTeam) : ''} · ${followersLabel(u.followers)}</span></button>
   ${u.isMe ? '' : `<button class="${followingHimOf(u) ? '' : 'pri'}"
@@ -2309,6 +2309,15 @@ window.toggleFollow = async (id, following) => {
   await api('/api/follow/' + id, { method: following ? 'DELETE' : 'POST' });
   const r = await api('/api/me'); me = r.user; render(); };
 window.openUser = username => { if (!username) return; viewUser = username; render(); };
+// Contadores de seguidores/seguindo clicáveis: abrem a lista de pessoas.
+window.peopleDialog = kind => {
+  const list = (window._peopleLists || {})[kind] || [];
+  dlg.className = '';
+  dlg.innerHTML = `<h2>${kind === 'followers' ? 'Seguidores' : 'Seguindo'}</h2>
+    ${list.map(u => personRow(u, true)).join('') || '<p class="mut">Ninguém ainda.</p>'}
+    <p class="row"><button class="pri" onclick="document.querySelector('#dlg').close()">Fechar</button></p>`;
+  if (!dlg.open) dlg.showModal();
+};
 let profileCtx = null; // dono + camisas do perfil aberto, p/ abrir a postagem
 window.openProfileShirt = id => { if (!profileCtx) return;
   const s = profileCtx.shirts.find(x => x.id === id);
@@ -2319,11 +2328,12 @@ async function publicProfile(username) {
     const r = await api('/api/users/' + encodeURIComponent(username));
     const u = r.user;
     profileCtx = { owner: u, shirts: r.shirts || [] };
+    window._peopleLists = { followers: r.followersList || [], following: r.followingList || [] };
     app.innerHTML = `<p><button onclick="${me ? 'viewUser=null;history.replaceState(null,\'\',\'/\');render()' : "location.href='/'"}">${me ? '← Voltar' : 'Acervo de camisas'}</button></p>
       <div class="card"><div class="row profilehead">${avatarHtml(u)}
         <div class="profileinfo"><h1>${esc(u.name)}${userBadges(u)}</h1>
         <p class="mut profilemeta">@${esc(u.username || '')}${u.favoriteTeam ? ' · torce para o ' + esc(u.favoriteTeam) : ''}</p>
-        <p class="mut profilemeta">${shirtsCountPrefix(r.shirts)}${followersLabel(u.followers)} · ${followingCountOf(u, r.followingList)} seguindo</p></div>
+        <p class="mut profilemeta">${shirtsCountPrefix(r.shirts)}<button type="button" class="countlink" onclick="peopleDialog('followers')">${followersLabel(u.followers)}</button> · <button type="button" class="countlink" onclick="peopleDialog('following')">${followingCountOf(u, r.followingList)} seguindo</button></p></div>
         ${u.isMe ? '' : me ? `<button class="profileaction ${followingHimOf(u) ? '' : 'pri'}"
           onclick="toggleFollow('${u.id}', ${followingHimOf(u)})">${followingHimOf(u) ? 'Seguindo' : 'Seguir'}</button>`
           : '<button class="profileaction pri" onclick="location.href=\'/\'">Criar minha conta grátis</button>'}
@@ -2390,13 +2400,16 @@ window.creatorDialog = () => {
 async function perfilScreen() {
   const [stats, mine] = await Promise.all([api('/api/stats'),
     api('/api/users/' + encodeURIComponent(me.username)).catch(() => null)]);
+  window._peopleLists = { followers: (mine && mine.followersList) || [],
+    following: (mine && mine.followingList) || [] };
   app.innerHTML = `<h1>Perfil</h1>
     <div class="card"><div class="row profilehead">${avatarHtml(me)}
       <div class="profileinfo"><h2>${esc(me.name)}${userBadges(me)}</h2>
       <p class="mut profilemeta">@${esc(me.username || '')} · ${esc(me.email)}</p>
       ${me.favoriteTeam ? `<p class="mut profilemeta">Torce para o ${esc(me.favoriteTeam)}</p>` : ''}
       <p class="mut profilemeta">${shirtsLabel(stats.tenho, stats.quero)} ·
-        ${followersLabel(me.followers)} · ${followingCountOf(me)} seguindo</p>
+        <button type="button" class="countlink" onclick="peopleDialog('followers')">${followersLabel(me.followers)}</button> ·
+        <button type="button" class="countlink" onclick="peopleDialog('following')">${followingCountOf(me)} seguindo</button></p>
       ${planCard(me)}</div></div>
       <p class="mut">Valor estimado da coleção: ${money(stats.totalEst) || 'R$ 0'}</p>
       <p class="mut">Link público: <a href="${esc(publicLink(me.username))}">${esc(publicLink(me.username))}</a></p>
