@@ -74,6 +74,40 @@ const listingPhotos = l => {
   return [...new Set(list)];
 };
 const listingCover = l => listingPhotos(l)[0] || '';
+// Tipo da camisa à venda (não confundir com type = modelo, ex. Titular).
+// Anúncio antigo não tem kind: fica '' e não mostramos selo nenhum no
+// card (não inventar); no detalhe aparece "não informado". Ao editar um
+// anúncio antigo, o formulário obriga escolher antes de salvar.
+const LISTING_KINDS = { original: 'Original', replica: 'Réplica', artesanal: 'Artesanal' };
+const KIND_MSG = 'Selecione o tipo da camisa: Original, Réplica ou Artesanal.';
+const listingKind = l => {
+  const k = norm(l && l.kind).trim();
+  return LISTING_KINDS[k] ? k : '';
+};
+const kindBadge = l => {
+  const k = listingKind(l);
+  return k ? `<span class="selo selo-kind selo-kind-${k}" ` +
+    `title="Tipo da camisa: ${LISTING_KINDS[k]}">${LISTING_KINDS[k]}</span>` : '';
+};
+const listingNotes = l => String((l && l.notes) || '').trim();
+// Validação do anúncio (novo e edição): tipo é obrigatório, observações
+// são opcionais com teto de 2000 caracteres (igual às curiosidades).
+const parseListingKind = v => {
+  const k = norm(v).trim();
+  if (!LISTING_KINDS[k]) throw new Error(KIND_MSG);
+  return k;
+};
+const parseListingNotes = v => {
+  if (v === undefined) return undefined;
+  const notes = String(v || '').trim();
+  if (notes.length > 2000)
+    throw new Error('As observações podem ter no máximo 2000 caracteres.');
+  return notes;
+};
+const listingWaText = l =>
+  `Oi! Vi seu anúncio no Acervo de camisas: ` +
+  `${[l.team, l.season, l.type].filter(Boolean).join(' ')}` +
+  `${listingKind(l) ? ` (${LISTING_KINDS[listingKind(l)]})` : ''}. Ainda está disponível?`;
 async function copyText(text, btn) {
   try { await navigator.clipboard.writeText(text); }
   catch { const t = document.createElement('textarea'); t.value = text;
@@ -440,6 +474,7 @@ async function sbApi(path, opts = {}) {
     if (error) throw sbErr(error);
     return { myId: u.id, listings: sortListings(data.map(l => ({ ...l,
       photos: listingPhotos(l), photo: listingCover(l),
+      kind: listingKind(l), notes: listingNotes(l),
       seller_name: l.seller ? l.seller.name : '', seller_username: l.seller ? l.seller.username : '',
       seller_plan: l.seller ? l.seller.plan : 'free',
       seller_pro_until: l.seller ? l.seller.pro_until : null,
@@ -471,8 +506,14 @@ async function sbApi(path, opts = {}) {
     }
     const whats = String(b.whatsapp || '').replace(/\D/g, '');
     if (whats.length < 10) throw new Error('Informe seu WhatsApp com DDD (ex.: 5524999999999).');
+    // Tipo obrigatório (novo e edição de antigo sem tipo) e observações
+    // opcionais — validar antes de subir fotos, pra não desperdiçar upload.
+    const kind = parseListingKind(b.kind);
+    const notes = parseListingNotes(b.notes);
     const row = { team: b.team, season: b.season || '', type: b.type || '', size: b.size || '',
-      cond: b.cond || '', price: b.price ?? null, city: b.city || '', whatsapp: whats };
+      cond: b.cond || '', price: b.price ?? null, city: b.city || '', whatsapp: whats, kind };
+    if (notes !== undefined) row.notes = notes;
+    else if (method === 'POST') row.notes = '';
     // Fotos: várias, sem limite máximo, mínimo 1. Aceita a lista nova
     // (photos), a foto única antiga (photo) e a foto da camisa de origem.
     // photo fica sincronizada com a primeira (capa) p/ leitura antiga.
@@ -1783,7 +1824,7 @@ async function cutoutPhoto(src, mode) {
 }
 
 // ---------- marketplace ----------
-let mFilter = { q: '', size: '', mine: false };
+let mFilter = { q: '', size: '', kind: '', mine: false };
 async function marketScreen() {
   app.innerHTML = '<p class="mut">Carregando marketplace…</p>';
   const r = await api('/api/listings'); listings = r.listings; myId = r.myId;
@@ -1797,22 +1838,28 @@ async function marketScreen() {
     <div class="bar"><input type="search" id="mq" placeholder="Buscar time, temporada" value="${esc(mFilter.q)}">
       <select id="msize"><option value="">Todos os tamanhos</option>
       ${['P','M','G','GG','XGG'].map(s => `<option ${mFilter.size === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+      <select id="mkind" aria-label="Filtrar por tipo da camisa"><option value="">Todos os tipos</option>
+      ${Object.entries(LISTING_KINDS).map(([k, label]) =>
+        `<option value="${k}" ${mFilter.kind === k ? 'selected' : ''}>${label}</option>`).join('')}</select>
       <button id="mmine" class="${mFilter.mine ? 'pri' : ''}">Meus anúncios</button>
       <button class="pri" id="newad">Anunciar camisa</button></div>
     <div id="mgrid"></div>`;
   const draw = () => {
     const list = sortListings(listings.filter(l => (!mFilter.mine || l.user_id === myId) &&
       (!mFilter.size || l.size === mFilter.size) &&
-      norm([l.team, l.season, l.type, l.city].join(' ')).includes(norm(mFilter.q))));
+      (!mFilter.kind || listingKind(l) === mFilter.kind) &&
+      norm([l.team, l.season, l.type, l.city,
+        LISTING_KINDS[listingKind(l)] || '', listingNotes(l)].join(' ')).includes(norm(mFilter.q))));
     $('#mgrid').innerHTML = list.length ? `<div class="grid">${list.map(l => { const ph = listingPhotos(l); return `
       <div class="item"><button type="button" class="picbtn" onclick="openListing(${l.id})"
           aria-label="Abrir anúncio ${esc(l.team)}${ph.length > 1 ? ` (${ph.length} fotos)` : ''}">
           <span class="pic">${ph[0] ? `<img src="${esc(ph[0])}" alt="" loading="lazy">` : '👕'}</span>
           ${ph.length > 1 ? `<span class="photocount">📷 ${ph.length}</span>` : ''}</button>
         <div class="info"><h3><button type="button" class="namelink" onclick="openListing(${l.id})">${esc(l.team)}</button></h3>
-          ${isFeatured(l) ? '<span class="want featured">⭐ Destaque</span>' : ''}
+          ${isFeatured(l) || listingKind(l) ? `<div class="adbadges">${isFeatured(l) ? '<span class="want featured">⭐ Destaque</span>' : ''}${kindBadge(l)}</div>` : ''}
           <div>${esc([l.season, l.type].filter(Boolean).join(' · '))}</div>
           <div class="mut">${esc([l.size && 'Tam. ' + l.size, l.cond, l.city].filter(Boolean).join(' · '))}</div>
+          ${listingNotes(l) ? `<div class="mut adnotes">📝 ${esc(listingNotes(l))}</div>` : ''}
           <div><b>${money(l.price) || 'Preço a combinar'}</b></div>
           <div class="mut">por ${esc(l.seller_name)}${userBadges({ plan: l.seller_plan, pro_until: l.seller_pro_until,
             is_store: l.seller_is_store, ambassador: l.seller_ambassador,
@@ -1827,8 +1874,7 @@ async function marketScreen() {
                <button onclick="listingStatus(${l.id},'${l.status === 'ativo' ? 'pausado' : 'ativo'}')">${l.status === 'ativo' ? 'Pausar' : 'Reativar'}</button>
                <button onclick="listingStatus(${l.id},'vendido')">Vendido</button>
                <button class="del" onclick="deleteListing(${l.id})">Excluir</button>`
-            : `<a target="_blank" rel="noopener" href="https://wa.me/${esc(l.whatsapp)}?text=${encodeURIComponent(
-                `Oi! Vi seu anúncio no Acervo de camisas: ${l.team} ${l.season || ''} ${l.type || ''}. Ainda está disponível?`)}">
+            : `<a target="_blank" rel="noopener" href="https://wa.me/${esc(l.whatsapp)}?text=${encodeURIComponent(listingWaText(l))}">
                <button class="pri">Chamar no WhatsApp</button></a>`}
           </div></div></div>`; }).join('')}</div>`
       : `<div class="empty"><h2>Nenhum anúncio aqui ainda</h2>
@@ -1837,6 +1883,7 @@ async function marketScreen() {
   draw();
   $('#mq').oninput = e => { mFilter.q = e.target.value; draw(); };
   $('#msize').onchange = e => { mFilter.size = e.target.value; draw(); };
+  $('#mkind').onchange = e => { mFilter.kind = e.target.value; draw(); };
   $('#mmine').onclick = () => { mFilter.mine = !mFilter.mine; render(); };
   $('#newad').onclick = () => listingForm();
 }
@@ -1850,8 +1897,7 @@ window.openListing = id => {
   const mine = l.user_id === myId;
   dlg.className = '';
   dlg.innerHTML = `<h2>${esc(l.team)}</h2>
-    ${isFeatured(l) ? '<span class="want featured">⭐ Destaque</span>' : ''}
-    ${l.status !== 'ativo' ? `<span class="want ${l.status === 'vendido' ? 'sold' : 'paused'}">${esc(l.status)}</span>` : ''}
+    ${isFeatured(l) || listingKind(l) || l.status !== 'ativo' ? `<div class="adbadges">${isFeatured(l) ? '<span class="want featured">⭐ Destaque</span>' : ''}${kindBadge(l)}${l.status !== 'ativo' ? `<span class="want ${l.status === 'vendido' ? 'sold' : 'paused'}">${esc(l.status)}</span>` : ''}</div>` : ''}
     <div class="gallery">
       <button type="button" class="gmain" id="gmain"
         aria-label="Ampliar foto do anúncio">
@@ -1868,6 +1914,8 @@ window.openListing = id => {
     </div>
     <div>${esc([l.season, l.type].filter(Boolean).join(' · '))}</div>
     <div class="mut">${esc([l.size && 'Tam. ' + l.size, l.cond, l.city].filter(Boolean).join(' · '))}</div>
+    ${listingKind(l) ? '' : '<div class="mut">Tipo da camisa: não informado</div>'}
+    ${listingNotes(l) ? `<div class="adnotesfull"><b>📝 Observações do vendedor</b><p>${esc(listingNotes(l))}</p></div>` : ''}
     <p><b>${money(l.price) || 'Preço a combinar'}</b></p>
     <p class="mut">por ${esc(l.seller_name)}${userBadges({ plan: l.seller_plan,
       pro_until: l.seller_pro_until, is_store: l.seller_is_store,
@@ -1875,8 +1923,7 @@ window.openListing = id => {
       l.seller_username ? ' @' + esc(l.seller_username) : ''}</p>
     <div class="row">
       ${mine ? `<button type="button" class="pri" id="gedit">Editar anúncio</button>`
-        : `<a target="_blank" rel="noopener" href="https://wa.me/${esc(l.whatsapp)}?text=${encodeURIComponent(
-            `Oi! Vi seu anúncio no Acervo de camisas: ${l.team} ${l.season || ''} ${l.type || ''}. Ainda está disponível?`)}">
+        : `<a target="_blank" rel="noopener" href="https://wa.me/${esc(l.whatsapp)}?text=${encodeURIComponent(listingWaText(l))}">
            <button type="button" class="pri">Chamar no WhatsApp</button></a>`}
       <button type="button" onclick="document.querySelector('#dlg').close()">Fechar</button>
     </div>`;
@@ -1934,6 +1981,12 @@ function listingForm(l, fromShirt) {
     <label class="full">Time<input id="lteam" required value="${esc(src.team || '')}"></label>
     <label>Temporada<input id="lseason" value="${esc(src.season || '')}"></label>
     <label>Modelo<input id="ltype" value="${esc(src.type || '')}"></label>
+    <label>Tipo da camisa *<select id="lkind" aria-required="true">
+      <option value="" ${listingKind(l) ? '' : 'selected'}>Selecione o tipo…</option>
+      ${Object.entries(LISTING_KINDS).map(([k, label]) =>
+        `<option value="${k}" ${listingKind(l) === k ? 'selected' : ''}>${label}</option>`).join('')}
+      </select>${l && !listingKind(l)
+        ? '<span class="mut">Anúncio antigo, ainda sem tipo: escolha para poder salvar.</span>' : ''}</label>
     <label>Tamanho<input id="lsize" value="${esc(src.size || '')}" placeholder="M"></label>
     <label>Estado<input id="lcond" value="${esc(src.cond || '')}"></label>
     <label>Preço pedido (R$)<input id="lprice" type="number" step="0.01" min="0"
@@ -1941,6 +1994,8 @@ function listingForm(l, fromShirt) {
     <label>Cidade/UF<input id="lcity" value="${esc(l ? l.city : '')}" placeholder="Angra dos Reis/RJ"></label>
     <label class="full">Seu WhatsApp (com DDD)<input id="lwhats" required inputmode="tel"
       placeholder="5524999999999" value="${esc(l ? l.whatsapp : '')}"></label>
+    <label class="full">Observações (opcional)<textarea id="lnotes" rows="3" maxlength="2000"
+      placeholder="Ex.: camisa com marca de uso, mancha perto da gola, número levemente craquelado…">${esc(l ? listingNotes(l) : '')}</textarea></label>
     <div class="full">
       <label>Fotos da camisa *<input id="lphoto" type="file" multiple
         accept="image/*,image/heic,image/heif,image/heic-sequence,image/heif-sequence,.heic,.heif,.heics,.heifs"></label>
@@ -2033,14 +2088,21 @@ function listingForm(l, fromShirt) {
           ? 'As outras foram adicionadas — tente tirar um print da que falhou e subir o print.'
           : 'Tente tirar um print dela e subir o print — ou escolha outra foto.');
   };
+  $('#lkind').onchange = () => { $('#lerr').textContent = ''; };
   $('#lf').onsubmit = async e => { e.preventDefault();
     if (reading) return;
+    if (!listingKind({ kind: $('#lkind').value })) {
+      $('#lerr').textContent = KIND_MSG;
+      $('#lkind').focus();
+      return;
+    }
     if (!adPhotos.length) {
       $('#lerr').textContent = 'Adicione pelo menos 1 foto da camisa para publicar o anúncio.';
       pf.focus();
       return;
     }
     const b = { team: $('#lteam').value, season: $('#lseason').value, type: $('#ltype').value,
+      kind: $('#lkind').value, notes: $('#lnotes').value.trim(),
       size: $('#lsize').value, cond: $('#lcond').value,
       price: $('#lprice').value === '' ? null : +$('#lprice').value,
       city: $('#lcity').value, whatsapp: $('#lwhats').value,

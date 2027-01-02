@@ -179,6 +179,19 @@ border-radius:4px;padding:0 6px;font-size:.72rem;font-weight:800;letter-spacing:
 .selo-loja{background:#1d5fa8;color:#fff}
 .selo-embaixador{background:#0b6b43;color:#fff}
 body.dark .selo-fundador{background:#f2c230;color:#14231c}
+/* Tipo da camisa à venda: selo claro no card e no anúncio aberto */
+.adbadges{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:4px}
+.adbadges .want{margin-top:0}
+.selo-kind{font-size:.78rem;padding:1px 8px}
+.selo-kind-original{background:#0b6b43;color:#fff}
+.selo-kind-replica{background:#f2c230;color:#2a1c00}
+.selo-kind-artesanal{background:#6b3fa0;color:#fff}
+/* Observações do vendedor: resumo de 2 linhas no card, texto cheio no anúncio */
+.adnotes{display:-webkit-box;-webkit-line-clamp:2;line-clamp:2;-webkit-box-orient:vertical;
+overflow:hidden;font-size:.88rem;margin-top:2px}
+.adnotesfull{background:var(--bg);border:1px solid var(--line);border-radius:10px;
+padding:10px 12px;margin:10px 0;overflow-wrap:anywhere}
+.adnotesfull p{margin:.3em 0 0;white-space:pre-wrap}
 
 /* Marketplace: várias fotos por anúncio (capa no card, galeria ao abrir) */
 .picbtn{position:relative;display:block;width:100%;border:0;background:none;
