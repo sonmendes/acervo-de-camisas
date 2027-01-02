@@ -1545,8 +1545,8 @@ async function makeCollectionCard() {
     x.restore();
   }
   x.fillStyle = '#ffffff'; x.font = '800 48px system-ui, sans-serif';
-  x.fillText(`${tenho.length} camisa${tenho.length === 1 ? '' : 's'} · ${quero} na lista de desejos`,
-    CARD_W / 2, 1768);
+  x.fillText(`${tenho.length} camisa${tenho.length === 1 ? '' : 's'}` +
+    (quero > 0 ? ` · ${quero} na lista de desejos` : ''), CARD_W / 2, 1768);
   drawCardFooter(x, 1848);
   return cardBlob(c);
 }
