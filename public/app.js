@@ -2483,6 +2483,99 @@ window.creatorDialog = () => {
     setTimeout(() => { btn.textContent = old; msg.textContent = ''; }, 2000);
   };
 };
+// Rodapé "Sugestões e bugs": qualquer pessoa envia; só o Fundador lê
+// (área no Perfil dele). Tabela public.feedback (supabase/sugestoes.sql).
+window.feedbackDialog = () => {
+  dlg.className = '';
+  dlg.innerHTML = `<h2>Sugestões e bugs 💡</h2>
+    <p>Achou um bug ou teve uma ideia pra melhorar o app? Conta aqui que chega direto pro criador 👕</p>
+    <form id="fbf" style="display:grid;gap:10px">
+      <label>Tipo<select id="fbkind">
+        <option value="sugestao">💡 Sugestão</option>
+        <option value="bug">🐛 Bug / erro</option>
+        <option value="outro">💬 Outro</option></select></label>
+      <label>Sua mensagem<textarea id="fbmsg" rows="4" maxlength="2000" required
+        placeholder="Ex.: na hora de adicionar a camisa a foto não carregou…"></textarea></label>
+      ${me ? '' : `<label>Seu contato (opcional)<input id="fbcontact" maxlength="120"
+        placeholder="@instagram ou e-mail, se quiser resposta"></label>`}
+      <p class="err" id="fberr"></p>
+      <p class="row"><button class="pri" id="fbsend">Enviar</button>
+        <button type="button" onclick="document.querySelector('#dlg').close()">Cancelar</button></p>
+    </form>`;
+  if (!dlg.open) dlg.showModal();
+  $('#fbf').onsubmit = async e => {
+    e.preventDefault();
+    const msg = $('#fbmsg').value.trim();
+    if (msg.length < 3) { $('#fberr').textContent = 'Escreve um pouquinho mais 🙂'; return; }
+    const btn = $('#fbsend'); btn.disabled = true; btn.textContent = 'Enviando…';
+    try {
+      if (!sb) throw new Error('Sem conexão com o servidor agora.');
+      const row = { kind: $('#fbkind').value, message: msg,
+        user_id: me ? me.id : null, username: me ? me.username : null,
+        contact: me ? null : ($('#fbcontact').value.trim() || null) };
+      const { error } = await sb.from('feedback').insert(row);
+      if (error) throw sbErr(error);
+      dlg.innerHTML = `<h2>Recebido! 💚</h2>
+        <p>Muito obrigado por ajudar a melhorar o Acervo de Camisas.</p>
+        <p class="row"><button class="pri" onclick="document.querySelector('#dlg').close()">Fechar</button></p>`;
+    } catch (err) {
+      btn.disabled = false; btn.textContent = 'Enviar';
+      $('#fberr').textContent = 'Não consegui enviar agora: ' + err.message;
+    }
+  };
+};
+// Caixa de entrada do Fundador: sugestões/bugs recebidos.
+window.feedbackInbox = async () => {
+  dlg.className = 'wide';
+  dlg.innerHTML = '<h2>📥 Sugestões e bugs</h2><p class="mut">Carregando…</p>';
+  if (!dlg.open) dlg.showModal();
+  const kindLabel = { sugestao: '💡 Sugestão', bug: '🐛 Bug', outro: '💬 Outro' };
+  const draw = rows => {
+    dlg.innerHTML = `<h2>📥 Sugestões e bugs (${rows.length})</h2>
+      ${rows.length ? rows.map(r => `<div class="card" style="margin:8px 0">
+        <p><b>${kindLabel[r.kind] || r.kind}</b> · ${r.username ? '@' + esc(r.username) : 'visitante'}
+          ${r.contact ? '· ' + esc(r.contact) : ''}
+          <span class="mut">· ${new Date(r.created_at).toLocaleString('pt-BR')}</span>
+          ${r.status === 'nova' ? '<span class="want">nova</span>' : `<span class="mut">${esc(r.status)}</span>`}</p>
+        <p>${esc(r.message)}</p>
+        <p class="row">
+          ${r.status !== 'lida' ? `<button type="button" onclick="feedbackSet(${r.id},'lida')">Marcar lida</button>` : ''}
+          ${r.status !== 'resolvida' ? `<button type="button" onclick="feedbackSet(${r.id},'resolvida')">Resolvida ✅</button>` : ''}
+          <button type="button" class="del" onclick="feedbackDel(${r.id})">Apagar</button></p>
+      </div>`).join('') : '<p class="mut">Nenhuma sugestão ainda.</p>'}
+      <p class="row"><button class="pri" onclick="document.querySelector('#dlg').close()">Fechar</button></p>`;
+  };
+  window._feedbackDraw = draw;
+  const { data, error } = await sb.from('feedback').select('*')
+    .order('created_at', { ascending: false }).limit(200);
+  if (error) { dlg.innerHTML = `<h2>📥 Sugestões e bugs</h2><p class="err">${esc(sbMsg(error.message))}</p>
+    <p class="row"><button class="pri" onclick="document.querySelector('#dlg').close()">Fechar</button></p>`; return; }
+  window._feedbackRows = data || [];
+  draw(window._feedbackRows);
+};
+window.feedbackSet = async (id, status) => {
+  const { error } = await sb.from('feedback').update({ status }).eq('id', id);
+  if (error) return alert(sbMsg(error.message));
+  const r = (window._feedbackRows || []).find(x => x.id === id);
+  if (r) r.status = status;
+  if (window._feedbackDraw) window._feedbackDraw(window._feedbackRows);
+  refreshFeedbackBadge();
+};
+window.feedbackDel = async id => {
+  if (!confirm('Apagar esta mensagem?')) return;
+  const { error } = await sb.from('feedback').delete().eq('id', id);
+  if (error) return alert(sbMsg(error.message));
+  window._feedbackRows = (window._feedbackRows || []).filter(x => x.id !== id);
+  if (window._feedbackDraw) window._feedbackDraw(window._feedbackRows);
+  refreshFeedbackBadge();
+};
+async function refreshFeedbackBadge() {
+  const el = document.querySelector('#fbbadge');
+  if (!el || !sb || !me || !me.isFounder) return;
+  const { count } = await sb.from('feedback')
+    .select('*', { count: 'exact', head: true }).eq('status', 'nova');
+  el.textContent = count ? ` (${count} nova${count === 1 ? '' : 's'})` : '';
+}
 async function perfilScreen() {
   const [stats, mine] = await Promise.all([api('/api/stats'),
     api('/api/users/' + encodeURIComponent(me.username)).catch(() => null)]);
@@ -2502,6 +2595,8 @@ async function perfilScreen() {
       <div class="row"><button type="button" id="copypublic">Copiar link</button>
         <button type="button" id="sharepublic">Compartilhar link</button>
         <button type="button" class="pri" id="card">Gerar card da coleção</button></div></div>
+    ${me.isFounder ? `<div class="card"><button type="button" class="pri" style="width:100%"
+      onclick="feedbackInbox()">📥 Sugestões e bugs recebidos<span id="fbbadge"></span></button></div>` : ''}
     <form id="pf" class="card" style="display:grid">
       <h2 class="full">Editar perfil</h2>
       <label class="full">Foto de perfil<input id="pavatar" type="file" accept="image/*,image/heic,image/heif,image/heic-sequence,image/heif-sequence,.heic,.heif,.heics,.heifs"></label>
@@ -2529,6 +2624,7 @@ async function perfilScreen() {
     <h2>Seguindo</h2>${mine.followingList.map(personRow).join('') || '<p class="mut">—</p>'}` : ''}
     <div class="card"><button class="del" id="logout" style="width:100%">Sair da conta</button></div>
     <p class="mut center"><a href="#" id="terms">Termos de Uso</a> · <a href="#" id="privacy">Privacidade (LGPD)</a></p>`;
+  refreshFeedbackBadge();
   $('#copypublic').onclick = e => copyText(publicLink(me.username), e.target);
   $('#sharepublic').onclick = () => shareLink(publicLink(me.username), 'Acervo de camisas de ' + me.name);
   $('#card').onclick = cardDialog;
