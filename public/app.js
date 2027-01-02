@@ -2123,6 +2123,36 @@ function listingForm(l, fromShirt) {
 // ---------- seguindo / usuários ----------
 let feedOffset = 0;
 const feedShirts = new Map(); // p/ abrir a postagem clicando no feed
+// Sugestões para seguir: cards compactos, 3 por página, setas p/ paginar.
+let suggestUsers = [], suggestPage = 0, suggestQuery = null;
+const suggestCard = u => `<div class="suggestcard">
+  <button type="button" class="suggestwho" onclick="openUser('${esc(u.username)}')"
+    aria-label="Abrir perfil de ${esc(u.name)}">${avatarHtml(u, true)}
+    <b>${esc(u.name)}</b><span class="suggestuser">@${esc(u.username || '')}</span></button>
+  <div class="suggestbadges">${userBadges(u)}</div>
+  <div class="suggestmeta">${esc([u.favoriteTeam && '⚽ ' + u.favoriteTeam,
+    followersLabel(u.followers)].filter(Boolean).join(' · '))}</div>
+  ${u.isMe ? '' : `<button type="button" class="${followingHimOf(u) ? '' : 'pri'} suggestfollow"
+    onclick="toggleFollow('${u.id}', ${followingHimOf(u)})">${followingHimOf(u) ? 'Seguindo' : 'Seguir'}</button>`}
+</div>`;
+function drawSuggestions() {
+  const box = $('#uresults'); if (!box) return;
+  const pages = Math.max(1, Math.ceil(suggestUsers.length / 3));
+  suggestPage = Math.min(Math.max(0, suggestPage), pages - 1);
+  const title = suggestQuery ? 'Resultados da busca' : 'Sugestões para seguir';
+  box.innerHTML = `<div class="suggesthead"><h2>${title}</h2>
+    ${pages > 1 ? `<div class="suggestnav">
+      <button type="button" onclick="suggestNav(-1)" ${suggestPage === 0 ? 'disabled' : ''}
+        aria-label="Sugestões anteriores">‹</button>
+      <span class="mut">${suggestPage + 1} de ${pages}</span>
+      <button type="button" onclick="suggestNav(1)" ${suggestPage >= pages - 1 ? 'disabled' : ''}
+        aria-label="Próximas sugestões">›</button></div>` : ''}</div>`
+    + (suggestUsers.length
+      ? `<div class="suggestgrid">${suggestUsers
+          .slice(suggestPage * 3, suggestPage * 3 + 3).map(suggestCard).join('')}</div>`
+      : '<p class="mut">Nenhum colecionador encontrado.</p>');
+}
+window.suggestNav = dir => { suggestPage += dir; drawSuggestions(); };
 async function seguindoScreen() {
   app.innerHTML = `<h1>Seguindo</h1>
     <div class="bar"><input type="search" id="uq" placeholder="Procurar por nome, @usuário ou time"></div>
@@ -2130,9 +2160,13 @@ async function seguindoScreen() {
     <p class="mut">Carregando…</p></div>
     <p class="center"><button id="feedmore" hidden>Ver mais</button></p>`;
   const search = async () => {
-    const r = await api('/api/users?q=' + encodeURIComponent($('#uq').value));
-    $('#uresults').innerHTML = r.users.filter(u => !u.isMe).map(u => personRow(u)).join('')
-      || '<p class="mut">Nenhum colecionador encontrado.</p>';
+    const q = $('#uq').value.trim();
+    if (q !== suggestQuery) { suggestQuery = q; suggestPage = 0; }
+    const r = await api('/api/users?q=' + encodeURIComponent(q));
+    suggestUsers = r.users.filter(u => !u.isMe);
+    // Sem busca é sugestão: quem ele ainda não segue aparece primeiro.
+    if (!q) suggestUsers.sort((a, b) => followingHimOf(a) - followingHimOf(b));
+    drawSuggestions();
   };
   $('#uq').oninput = search; search();
   feedOffset = 0; feedShirts.clear();
