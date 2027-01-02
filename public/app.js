@@ -44,6 +44,13 @@ const userBadges = u => {
   return out.length ? ' ' + out.join(' ') : '';
 };
 const followersLabel = n => `${+n || 0} seguidor${+n === 1 ? '' : 'es'}`;
+// Jogador sempre em CAPS LOCK, número na frente: "13 - DANILO".
+const playerLabel = s => {
+  const name = String(s.player || '').trim().toUpperCase();
+  const num = String(s.number || '').trim();
+  if (name && num) return `${num} - ${name}`;
+  return name || (num ? '#' + num : '');
+};
 // Contagem do acervo no cabeçalho do perfil: tenho + quero (se houver).
 const shirtsLabel = (tenho, quero = 0) =>
   `${+tenho || 0} camisa${+tenho === 1 ? '' : 's'}${+quero ? ` · ${+quero} quero` : ''}`;
@@ -797,7 +804,7 @@ const shirtCard = (s, onclick) => `
     <div class="pic">${s.photo ? `<img src="${esc(s.photo)}" alt="" loading="lazy">` : esc(s.number || '👕')}</div>
     <div class="info"><h3>${esc(s.team)}</h3>
       <div>${esc([s.season, s.type].filter(Boolean).join(' · '))}</div>
-      <div class="mut">${esc([s.size && 'Tam. ' + s.size, s.player].filter(Boolean).join(' · '))}</div>
+      <div class="mut">${esc([s.size && 'Tam. ' + s.size, playerLabel(s)].filter(Boolean).join(' · '))}</div>
       ${s.status === 'quero' ? '<span class="want">Quero</span>' : ''}
     </div></button>`;
 
@@ -1089,7 +1096,7 @@ async function shirtPost(s, owner) {
   const histOwn = own && !!(sb && me); // editar história só na versão online logado
   const detail = (label, value) => value
     ? `<div class="postdetail"><span>${label}</span><b>${esc(value)}</b></div>` : '';
-  const player = [s.player, s.number && '#' + s.number].filter(Boolean).join(' ');
+  const player = playerLabel(s);
   dlg.className = 'postdlg';
   dlg.innerHTML = `<article class="feedcard postcard" id="post-${s.id}">
     <div class="feedhead">${avatarHtml(o, true)}
@@ -1263,8 +1270,7 @@ async function printPdf(scope) {
       <div class="pinfo"><b>${esc(s.team)}</b>
         <div>${esc([s.season, s.type].filter(Boolean).join(' · '))}</div>
         <div class="pmut">${esc([s.size && 'Tam. ' + s.size, s.brand,
-          s.player && s.player + (s.number ? ' ' + s.number : '')]
-          .filter(Boolean).join(' · '))}</div>
+          playerLabel(s)].filter(Boolean).join(' · '))}</div>
       </div></div>`;
   const scopeLabel = { todas: 'Todas as camisas', tenho: 'Camisas que tenho',
     quero: 'Camisas que quero' }[scope];
@@ -1556,8 +1562,7 @@ async function makeShirtCard(s) {
     x.fillText(fitText(x, line1, CARD_W - 120), CARD_W / 2, 1492);
   }
   const line2 = [s.size && 'Tamanho ' + s.size, s.brand,
-    s.player && (s.number ? s.player + ' #' + s.number : s.player),
-    !s.player && s.number && '#' + s.number].filter(Boolean).join(' · ');
+    playerLabel(s)].filter(Boolean).join(' · ');
   if (line2) {
     x.fillStyle = '#cfe8da'; x.font = '600 44px system-ui, sans-serif';
     x.fillText(fitText(x, line2, CARD_W - 120), CARD_W / 2, 1568);
@@ -2302,7 +2307,7 @@ const feedCard = s => `<article class="feedcard" id="feed-${s.id}">
   <div class="info"><h3><button type="button" class="namelink"
       onclick="openFeedShirt(${s.id})">${esc(s.team)}</button></h3>
     <div>${esc([s.season, s.type].filter(Boolean).join(' · '))}</div>
-    <div class="mut">${esc([s.size && 'Tam. ' + s.size, s.brand, s.player].filter(Boolean).join(' · '))}</div>
+    <div class="mut">${esc([s.size && 'Tam. ' + s.size, s.brand, playerLabel(s)].filter(Boolean).join(' · '))}</div>
     ${s.status === 'quero' ? '<span class="want">Quero</span>' : ''}</div>
   ${sb && me ? socialHtml(s) : ''}
 </article>`;
