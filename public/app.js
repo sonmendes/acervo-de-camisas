@@ -1696,6 +1696,22 @@ function shirtForm(s, back) {
     <label class="full">Observações<textarea id="notes" rows="2">${v('notes')}</textarea></label>
     <label class="full">Curiosidades sobre a camisa<textarea id="curiosidades" rows="3"
       maxlength="2000" placeholder="História desse modelo: ano, título, jogo marcante…">${v('curiosidades')}</textarea></label>
+    <div class="full formhist">
+      <b>História da camisa</b> <span class="mut">(opcional)</span>
+      <div class="formhistsec" data-formhist="uso">
+        <p><b>Eu usando</b> <span class="mut">— você vestindo essa camisa</span></p>
+        <div class="formhistgrid" data-histgrid="uso"></div>
+        <label>Adicionar fotos usando<input type="file" multiple data-histfile="uso"
+          accept="image/*,image/heic,image/heif,image/heic-sequence,image/heif-sequence,.heic,.heif,.heics,.heifs"></label>
+      </div>
+      <div class="formhistsec" data-formhist="jogador">
+        <p><b>Jogadores notáveis</b> <span class="mut">— quem marcou época com esse modelo</span></p>
+        <div class="formhistgrid" data-histgrid="jogador"></div>
+        <label>Adicionar fotos de jogadores<input type="file" multiple data-histfile="jogador"
+          accept="image/*,image/heic,image/heif,image/heic-sequence,image/heif-sequence,.heic,.heif,.heics,.heifs"></label>
+      </div>
+      <p class="mut" id="histmsg"></p>
+    </div>
     <p class="err full" id="serr"></p>
     <div class="row full"><button class="pri">Salvar</button>
       <button type="button" id="shirtcancel">Cancelar</button>
@@ -1741,6 +1757,58 @@ function shirtForm(s, back) {
   const del = $('#del'); if (del) del.onclick = async () => {
     if (del.dataset.ok) { await api('/api/shirts/' + s.id, { method: 'DELETE' }); dlg.close(); render(); }
     else { del.dataset.ok = 1; del.textContent = 'Confirmar exclusão'; } };
+  // História no formulário: fotos novas entram na fila e sobem ao salvar
+  // (na camisa nova, logo depois de ela ser criada). Na edição, as fotos
+  // que já existem aparecem com ✕ para apagar.
+  const pendingHist = { uso: [], jogador: [] };
+  const drawPending = kind => {
+    const grid = dlg.querySelector(`[data-histgrid="${kind}"]`);
+    grid.querySelectorAll('.formhistnew').forEach(el => el.remove());
+    pendingHist[kind].forEach((p, i) => {
+      const fig = document.createElement('figure');
+      fig.className = 'formhistitem formhistnew';
+      fig.innerHTML = `<img src="${p.dataUrl}" alt="Foto escolhida">
+        <input maxlength="120" placeholder="${kind === 'jogador'
+          ? 'Nome do jogador (obrigatório)' : 'Legenda (opcional)'}" value="${esc(p.caption)}">
+        <button type="button" class="histdel" title="Remover foto" aria-label="Remover foto">✕</button>`;
+      fig.querySelector('input').oninput = e => { p.caption = e.target.value; };
+      fig.querySelector('button').onclick = () => {
+        pendingHist[kind].splice(i, 1); drawPending(kind); };
+      grid.append(fig);
+    });
+  };
+  dlg.querySelectorAll('[data-histfile]').forEach(input => {
+    input.onchange = async () => {
+      const kind = input.dataset.histfile, files = [...input.files];
+      input.value = '';
+      for (const file of files) {
+        if (pendingHist[kind].length >= HISTORY_LIMIT) {
+          $('#histmsg').textContent = `Limite de ${HISTORY_LIMIT} fotos nesta seção.`; break; }
+        $('#histmsg').textContent = 'Lendo a foto…';
+        try {
+          const dataUrl = await photoToDataUrl(file, m => $('#histmsg').textContent = m);
+          pendingHist[kind].push({ dataUrl, caption: '' });
+          drawPending(kind); $('#histmsg').textContent = '';
+        } catch { $('#histmsg').textContent = PHOTO_ERR; }
+      }
+    };
+  });
+  if (s && sb && me) api('/api/shirt-photos/' + s.id).then(r => {
+    for (const p of r.photos || []) {
+      const grid = dlg.querySelector(`[data-histgrid="${p.kind}"]`);
+      if (!grid) continue;
+      const fig = document.createElement('figure');
+      fig.className = 'formhistitem';
+      fig.innerHTML = `<img src="${esc(p.photo)}" alt="${esc(p.caption || 'Foto da história')}">
+        ${p.caption ? `<figcaption>${esc(p.caption)}</figcaption>` : ''}
+        <button type="button" class="histdel" title="Apagar foto" aria-label="Apagar foto">✕</button>`;
+      fig.querySelector('button').onclick = async () => {
+        if (!confirm('Apagar esta foto?')) return;
+        try { await api('/api/shirt-photos/' + p.id, { method: 'DELETE' }); fig.remove(); }
+        catch (e) { $('#histmsg').textContent = e.message; } };
+      grid.prepend(fig);
+    }
+  }).catch(() => {});
   $('#sf').onsubmit = async e => { e.preventDefault();
     const b = { team: $('#team').value, season: $('#season').value, type: $('#type').value,
       brand: $('#brand').value, size: $('#size').value, player: $('#player').value,
@@ -1750,11 +1818,23 @@ function shirtForm(s, back) {
       pricePaid: $('#pricePaid').value === '' ? null : +$('#pricePaid').value,
       estValue: $('#estValue').value === '' ? null : +$('#estValue').value };
     if (photoData !== null) b.photo = photoData;
+    if (pendingHist.jogador.some(p => !p.caption.trim())) {
+      $('#serr').textContent = 'Informe o nome do jogador em cada foto de Jogadores notáveis.';
+      return; }
     try {
+      let shirtId = s && s.id;
       if (s) await api('/api/shirts/' + s.id, { method: 'PUT', body: b });
-      else { try { await api('/api/shirts', { method: 'POST', body: b }); }
+      else { try { shirtId = (await api('/api/shirts', { method: 'POST', body: b })).shirt.id; }
         catch (err) { if (err.data && err.data.error === 'duplicada' && confirm(err.message))
-          await api('/api/shirts', { method: 'POST', body: { ...b, force: true } }); else throw err; } }
+          shirtId = (await api('/api/shirts', { method: 'POST', body: { ...b, force: true } })).shirt.id;
+          else throw err; } }
+      // fotos da história escolhidas no formulário sobem agora
+      for (const kind of ['uso', 'jogador'])
+        for (const p of pendingHist[kind]) {
+          $('#histmsg').textContent = 'Salvando fotos da história…';
+          await api('/api/shirt-photos/' + shirtId,
+            { method: 'POST', body: { kind, photo: p.dataUrl, caption: p.caption.trim() } });
+        }
       if (s && back) { // atualiza a cópia local e volta para a postagem
         Object.assign(s, { team: b.team, season: b.season, type: b.type,
           brand: b.brand, size: b.size, player: b.player, number: b.number,
