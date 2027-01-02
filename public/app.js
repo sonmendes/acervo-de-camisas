@@ -2483,6 +2483,41 @@ window.creatorDialog = () => {
     setTimeout(() => { btn.textContent = old; msg.textContent = ''; }, 2000);
   };
 };
+// Instalar o app (PWA): botão no rodapé quando o navegador permite;
+// no iPhone mostra o passo a passo do Safari. Some se já estiver instalado.
+let deferredInstall = null;
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches
+  || navigator.standalone === true;
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
+function showInstallBtn() {
+  const b = document.querySelector('#installbtn');
+  if (b && !isStandalone() && (deferredInstall || isIOS())) b.hidden = false;
+}
+addEventListener('beforeinstallprompt', e => {
+  e.preventDefault(); deferredInstall = e; showInstallBtn();
+});
+addEventListener('appinstalled', () => {
+  deferredInstall = null;
+  const b = document.querySelector('#installbtn');
+  if (b) b.hidden = true;
+});
+document.addEventListener('DOMContentLoaded', showInstallBtn);
+window.installApp = async () => {
+  if (deferredInstall) {
+    deferredInstall.prompt();
+    const choice = await deferredInstall.userChoice.catch(() => null);
+    if (choice && choice.outcome === 'accepted') deferredInstall = null;
+    showInstallBtn();
+    return;
+  }
+  dlg.className = '';
+  dlg.innerHTML = `<h2>Instalar o app 📲</h2>
+    <p>No iPhone: toque em <b>Compartilhar</b> (o quadradinho com a seta pra cima)
+    e depois em <b>Adicionar à Tela de Início</b>.</p>
+    <p>No Android: menu <b>⋮</b> do Chrome → <b>Instalar app</b>.</p>
+    <p class="row"><button class="pri" onclick="document.querySelector('#dlg').close()">Entendi</button></p>`;
+  if (!dlg.open) dlg.showModal();
+};
 // Rodapé "Sugestões e bugs": qualquer pessoa envia; só o Fundador lê
 // (área no Perfil dele). Tabela public.feedback (supabase/sugestoes.sql).
 window.feedbackDialog = () => {
