@@ -1457,13 +1457,26 @@ function drawCover(x, img, px, py, w, h) {
   const iw = img.width * k, ih = img.height * k;
   x.drawImage(img, px + (w - iw) / 2, py + (h - ih) / 2, iw, ih);
 }
+// Foto inteira, sem corte, sobre fundo branco (catálogo).
+function drawContain(x, img, px, py, w, h, pad = 8) {
+  x.fillStyle = '#ffffff'; x.fillRect(px, py, w, h);
+  const k = Math.min((w - pad * 2) / img.width, (h - pad * 2) / img.height);
+  const iw = img.width * k, ih = img.height * k;
+  x.drawImage(img, px + (w - iw) / 2, py + (h - ih) / 2, iw, ih);
+}
 
 // card da coleção inteira
 async function makeCollectionCard() {
   const list = (await api('/api/shirts')).shirts;
   const tenho = list.filter(s => s.status !== 'quero');
   const quero = list.length - tenho.length;
-  const picks = [...tenho.filter(s => s.photo), ...tenho.filter(s => !s.photo)].slice(0, 12);
+  // Todas as camisas, ano mais novo primeiro (igual ao acervo).
+  const yearOf = s => { const m = String(s.season || '').match(/\d{4}/); return m ? +m[0] : 0; };
+  const sorted = [...tenho].sort((a, b) =>
+    yearOf(b) - yearOf(a) || (b.created || 0) - (a.created || 0));
+  const MAX_TILES = 60;
+  const picks = sorted.slice(0, sorted.length > MAX_TILES ? MAX_TILES - 1 : MAX_TILES);
+  const extra = sorted.length - picks.length;
   const [avatar, logoSym, ...photos] = await Promise.all([
     loadCardImage(me.avatar), loadCardImage('/logo-simbolo.png'),
     ...picks.map(s => loadCardImage(s.photo))]);
@@ -1490,25 +1503,43 @@ async function makeCollectionCard() {
   x.fillText(fitFont(x, me.name || '', 800, 62, CARD_W - 140), CARD_W / 2, 452);
   x.fillStyle = '#cfe8da'; x.font = '600 42px system-ui, sans-serif';
   x.fillText('@' + (me.username || ''), CARD_W / 2, 510);
-  // grade 3 colunas x 4 linhas (até 12 camisas)
-  const gap = 16, gx = 60, gy = 550;
-  const cell = (CARD_W - gx * 2 - gap * 2) / 3, cellH = 262;
-  for (let i = 0; i < 12; i++) {
-    const px = gx + (i % 3) * (cell + gap), py = gy + Math.floor(i / 3) * (cellH + gap);
-    x.save(); roundRectPath(x, px, py, cell, cellH, 24); x.clip();
+  // Grade adaptativa com TODAS as camisas, foto inteira sem corte.
+  // Escolhe o nº de colunas que deixa cada camisa maior na área disponível.
+  const tiles = picks.length + (extra > 0 ? 1 : 0);
+  const gap = 14, gx = 60, gy = 545, gw = CARD_W - gx * 2, gh = 1155;
+  let cols = 3, best = -1;
+  for (let cn = 2; cn <= 8; cn++) {
+    const rows = Math.ceil(Math.max(tiles, 1) / cn);
+    const cw = (gw - gap * (cn - 1)) / cn, ch = (gh - gap * (rows - 1)) / rows;
+    const eff = Math.min(cw / 0.85, ch); // camisa é mais alta que larga
+    if (eff > best) { best = eff; cols = cn; }
+  }
+  const rows = Math.ceil(Math.max(tiles, 1) / cols);
+  const cell = (gw - gap * (cols - 1)) / cols;
+  const cellH = (gh - gap * (rows - 1)) / rows;
+  for (let i = 0; i < tiles; i++) {
+    const row = Math.floor(i / cols);
+    const inRow = Math.min(cols, tiles - row * cols);
+    const rowW = inRow * cell + (inRow - 1) * gap;
+    const px = gx + (gw - rowW) / 2 + (i % cols) * (cell + gap);
+    const py = gy + row * (cellH + gap);
+    x.save(); roundRectPath(x, px, py, cell, cellH, 20); x.clip();
     const img = photos[i];
-    if (img) drawCover(x, img, px, py, cell, cellH);
+    if (extra > 0 && i === tiles - 1) {
+      x.fillStyle = 'rgba(255,255,255,.16)'; x.fillRect(px, py, cell, cellH);
+      x.fillStyle = '#ffffff'; x.textBaseline = 'middle';
+      x.fillText(fitFont(x, '+' + extra, 800, 72, cell - 24), px + cell / 2, py + cellH / 2 - 30);
+      x.font = '600 34px system-ui, sans-serif';
+      x.fillText('camisas', px + cell / 2, py + cellH / 2 + 42);
+      x.textBaseline = 'alphabetic';
+    } else if (img) drawContain(x, img, px, py, cell, cellH);
     else {
       x.fillStyle = 'rgba(255,255,255,.14)'; x.fillRect(px, py, cell, cellH);
       x.fillStyle = '#ffffff'; x.textBaseline = 'middle';
-      if (picks[i]) {
-        x.font = '64px system-ui, sans-serif';
-        x.fillText('👕', px + cell / 2, py + cellH / 2 - 42);
-        x.fillText(fitFont(x, picks[i].team, 800, 40, cell - 28), px + cell / 2, py + cellH / 2 + 52);
-      } else {
-        x.font = '64px system-ui, sans-serif';
-        x.fillText('👕', px + cell / 2, py + cellH / 2);
-      }
+      x.font = `${Math.min(64, cellH * 0.34)}px system-ui, sans-serif`;
+      x.fillText('👕', px + cell / 2, py + cellH / 2 - cellH * 0.16);
+      if (picks[i])
+        x.fillText(fitFont(x, picks[i].team, 800, 38, cell - 24), px + cell / 2, py + cellH / 2 + cellH * 0.24);
       x.textBaseline = 'alphabetic';
     }
     x.restore();
@@ -1529,7 +1560,7 @@ async function makeShirtCard(s) {
   // foto grande
   const px = 60, py = 232, pw = CARD_W - 120, ph = 1060;
   x.save(); roundRectPath(x, px, py, pw, ph, 36); x.clip();
-  if (photo) drawCover(x, photo, px, py, pw, ph);
+  if (photo) drawContain(x, photo, px, py, pw, ph, 24);
   else {
     const g = x.createLinearGradient(px, py, px, py + ph);
     g.addColorStop(0, 'rgba(255,255,255,.22)'); g.addColorStop(1, 'rgba(255,255,255,.08)');
