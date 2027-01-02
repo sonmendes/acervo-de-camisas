@@ -46,6 +46,7 @@ text-align:center;padding:4px 16px calc(28px + env(safe-area-inset-bottom))}
 line-height:1.4;padding:10px 14px;border-radius:10px;overflow-wrap:normal;text-decoration:none}
 #sitefoot button:hover,#sitefoot button:active,
 #sitefoot a:hover,#sitefoot a:active{color:var(--acc)}
+.iglogo{width:1.2em;height:1.2em;vertical-align:-.25em;margin-right:.35em}
 .empty{border:2px dashed var(--line);border-radius:12px;padding:28px 16px;text-align:center;min-width:0;max-width:100%}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:12px 0;min-width:0;max-width:100%}
 dialog{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:16px;
