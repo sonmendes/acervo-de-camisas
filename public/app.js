@@ -920,7 +920,7 @@ async function notificacoesScreen() {
 }
 
 // ---------- meu acervo ----------
-let filter = { q: '', status: '', sort: 'az' };
+let filter = { q: '', status: '', sort: 'new' };
 async function acervoScreen() {
   app.innerHTML = '<p class="mut">Carregando seu acervo…</p>';
   const [rShirts, rMe] = await Promise.all([api('/api/shirts'),
