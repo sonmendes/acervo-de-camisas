@@ -306,7 +306,8 @@ async function sbEnsureProfile(u) {
     let username = norm(meta.username || (u.email || '').split('@')[0]).replace(/[^a-z0-9._]/g, '');
     if (username.length < 3) username = 'colecionador-' + u.id.slice(0, 6);
     const row = { id: u.id, name: meta.name || meta.full_name || (u.email || '').split('@')[0],
-      username, favorite_team: meta.favorite_team || '', avatar: meta.avatar_url || '' };
+      username, favorite_team: meta.favorite_team || '', avatar: meta.avatar_url || '',
+      privacy: 'public' }; // acervo público por padrão
     let r = await sb.from('profiles').insert(row);
     if (r.error) { row.username += '-' + u.id.slice(0, 6);
       r = await sb.from('profiles').insert(row); if (r.error) throw sbErr(r.error); }
@@ -321,7 +322,7 @@ async function sbCounts(id) {
   return { followers: a.count || 0, following: b.count || 0 };
 }
 const sbMapUser = (p, extra = {}) => ({ id: p.id, name: p.name || '', username: p.username || '',
-  favoriteTeam: p.favorite_team || '', avatar: p.avatar || '', privacy: p.privacy || 'private',
+  favoriteTeam: p.favorite_team || '', avatar: p.avatar || '', privacy: p.privacy || 'public',
   plan: p.plan || 'free', proUntil: p.pro_until || null,
   isStore: !!(p.is_store ?? p.isStore), ambassador: !!p.ambassador,
   isFounder: !!(p.is_founder ?? p.isFounder), ...extra });
