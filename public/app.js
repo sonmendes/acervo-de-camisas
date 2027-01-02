@@ -947,12 +947,12 @@ async function acervoScreen() {
     <p>${planCard(me)}</p>
     <p class="mut">${esc(me.name)}${me.username ? ' · @' + esc(me.username) : ''}${me.favoriteTeam ? ' · torce para o ' + esc(me.favoriteTeam) : ''}</p>
     <div class="bar">
+      <button class="pri addbig" id="add">+ Adicionar camisa</button>
       <button id="theme">${document.body.classList.contains('dark') ? 'Tema claro' : 'Tema escuro'}</button>
       <button id="stats">Estatísticas</button>
       <button id="share">Compartilhar</button>
       <button id="card">Gerar card</button>
       <button id="pdf">Baixar PDF</button>
-      <button class="pri" id="add">Adicionar camisa</button>
     </div>
     <div class="bar">
       <input type="search" id="q" placeholder="Buscar time, temporada, jogador" value="${esc(filter.q)}">

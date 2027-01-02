@@ -113,7 +113,8 @@ body>*:not(#printarea){display:none!important}
 }
 .cardprev{display:block;width:min(100%,340px);max-height:62dvh;object-fit:contain;margin:10px auto;border-radius:14px}
 .logo{display:block;width:min(240px,70vw);height:auto;margin:0 auto 8px;background:#fff;border-radius:16px;padding:10px 14px}
-.logo.sm{width:min(190px,55vw);margin:4px 0 6px}
+.logo.sm{width:min(190px,55vw);margin:4px auto 6px}
+.bar .addbig{flex:1 1 100%;padding:16px;font-size:1.15rem;font-weight:700;border-radius:14px}
 .card.aviso{border:2px solid var(--tag);margin:12px 0 4px}
 .card.aviso p{margin:.3em 0}
 #menu button{position:relative}
