@@ -1697,7 +1697,7 @@ function shirtForm(s, back) {
     <label class="full">Curiosidades sobre a camisa<textarea id="curiosidades" rows="3"
       maxlength="2000" placeholder="História desse modelo: ano, título, jogo marcante…">${v('curiosidades')}</textarea></label>
     <div class="full formhist">
-      <b>História da camisa</b> <span class="mut">(opcional)</span>
+      <b>História da camisa</b> <span class="mut">(opcional — só se você quiser adicionar, pode salvar sem)</span>
       <div class="formhistsec" data-formhist="uso">
         <p><b>Eu usando</b> <span class="mut">— você vestindo essa camisa</span></p>
         <div class="formhistgrid" data-histgrid="uso"></div>
