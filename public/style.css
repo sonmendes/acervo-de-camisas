@@ -78,8 +78,9 @@ padding:12px 8px 10px;display:flex;flex-direction:column;align-items:center;text
 .suggestuser{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--mut);font-size:.8rem}
 .suggestbadges{max-width:100%;line-height:1.5;min-height:1.5em}
 .suggestbadges .selo,.suggestbadges .probadge{font-size:.68rem;padding:1px 7px;white-space:nowrap}
-.suggestmeta{color:var(--mut);font-size:.78rem;line-height:1.35;overflow-wrap:anywhere;
-min-height:2.7em;display:flex;align-items:flex-start;justify-content:center}
+.suggestmeta{color:var(--mut);font-size:.78rem;line-height:1.35;width:100%;
+display:flex;flex-direction:column;align-items:center}
+.suggestmeta span{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .suggestfollow{margin-top:auto;width:100%;padding:7px 6px;font-size:.9rem}
 .auth{width:100%;max-width:420px;margin:6dvh auto}
 .auth form{grid-template-columns:1fr}

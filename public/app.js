@@ -2130,8 +2130,8 @@ const suggestCard = u => `<div class="suggestcard">
     aria-label="Abrir perfil de ${esc(u.name)}">${avatarHtml(u, true)}
     <b>${esc(u.name)}</b><span class="suggestuser">@${esc(u.username || '')}</span></button>
   <div class="suggestbadges">${userBadges(u)}</div>
-  <div class="suggestmeta">${esc([u.favoriteTeam && '⚽ ' + u.favoriteTeam,
-    followersLabel(u.followers)].filter(Boolean).join(' · '))}</div>
+  <div class="suggestmeta"><span>${u.favoriteTeam ? '⚽ ' + esc(u.favoriteTeam) : '&nbsp;'}</span>
+    <span>${followersLabel(u.followers)}</span></div>
   ${u.isMe ? '' : `<button type="button" class="${followingHimOf(u) ? '' : 'pri'} suggestfollow"
     onclick="toggleFollow('${u.id}', ${followingHimOf(u)})">${followingHimOf(u) ? 'Seguindo' : 'Seguir'}</button>`}
 </div>`;
